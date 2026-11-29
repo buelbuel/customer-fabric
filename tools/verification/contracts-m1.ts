@@ -887,7 +887,8 @@ await call('GET', matchCandidates(anchor.id), 404, {headers: operator});
 await call('GET', `${matchCandidates(linked.id)}?x=1`, 400, {headers: operator});
 const proposals = await call('GET', matchCandidates(linked.id), 200, {headers: operator});
 assert.equal(proposals.source, 'importer');
-// Grant matching on two fixed signal paths (idempotently: the stack's database is reused) and review a real pair.
+// Grant matching, and operators who see the candidates, on two fixed signal paths (idempotently: the stack's
+// database is reused) and review a real pair.
 for (const path of ['email', 'family_name']) {
   if (!(await call('GET', attributeDefinitions, 200, {headers: operator})).items.some((item: any) => item.path === path)) {
     await call('POST', `${attributeDefinitions}/${path}`, 201, {headers: operator, body: {type: 'string'}});
@@ -895,9 +896,9 @@ for (const path of ['email', 'family_name']) {
   // Merge into the current policy so other readers and sources keep their access.
   const policies = (await call('GET', `${attributeDefinitions}/${path}/access`, 200, {headers: operator})).items;
   const current = policies.at(-1) ?? {readers: [], sources: []};
-  if (!current.readers.includes('matching') || !current.sources.includes('importer')) {
+  if (!current.readers.includes('matching') || !current.readers.includes('operator') || !current.sources.includes('importer')) {
     await call('POST', `${attributeDefinitions}/${path}/access`, 201, {headers: policies.length ? {...operator, 'If-Match': `"${policies.length}"`} : operator,
-      body: {readers: [...new Set([...current.readers, 'matching'])], sources: [...new Set([...current.sources, 'importer'])]}});
+      body: {readers: [...new Set([...current.readers, 'matching', 'operator'])], sources: [...new Set([...current.sources, 'importer'])]}});
   }
 }
 const pairEmail = `pair-${hex().slice(0, 12)}@example.com`;

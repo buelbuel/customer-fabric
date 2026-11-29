@@ -1162,7 +1162,8 @@ paths:
       description: >-
         Other active source records that may be the same person as this source record, compared in one read-only snapshot. A
         candidate is a proposal for review: nothing is linked, merged or authorized. Only values of email, phone, given_name,
-        family_name and customer_reference whose access policy grants the matching reader for the owning source take part. Email, phone
+        family_name and customer_reference whose access policy grants both the matching and the operator reader for the owning source
+        take part, since candidates and their signals are shown to operators. Email, phone
         or a reference alone never makes a candidate; a shared identifier with different given names is conflicting. Each candidate
         names the signals that agree and disagree, never their values. Candidates are ordered strong, probable, conflicting and
         limited to 100 (total counts all). The population is not capped: the lookup scans its snapshot for records sharing an email,
@@ -1734,7 +1735,11 @@ paths:
       - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
     get:
       operationId: listMatchReviews
-      description: Operator decisions about candidate pairs involving this record, from either side, newest first (at most 200).
+      description: >-
+        Operator decisions about candidate pairs involving this record, from either side, newest first (at most 200). Each review
+        keeps the class and signals shown when it was made, disclosed under the current access policies: a signal appears only while
+        its attribute is granted to both the matching and the operator reader for both records' sources, and class is withheld once
+        any signal is not.
       security:
         - operatorBearer: []
         - operatorCookie: []
@@ -4319,8 +4324,9 @@ components:
       type: string
       enum: [operator, segmentation, activation, matching]
       description: >-
-        A use of governed values: the operator unified view, segment evaluation, activation payloads, or identity-match candidates. Customers are not a reader;
-        customer access to source attributes needs its own authorization decision.
+        A use of governed values: the operator unified view, segment evaluation, activation payloads, or identity-match candidates. Match candidates are shown to
+        operators, so a value takes part in them only when the operator reader is granted too. Customers are not a reader; customer access to source attributes
+        needs its own authorization decision.
     AccessPolicyRequest:
       type: object
       additionalProperties: false
@@ -4863,7 +4869,7 @@ components:
         profile_id: {$ref: '#/components/schemas/ID'}
         candidate_profile_id: {$ref: '#/components/schemas/ID'}
         decision: {type: string, enum: [same_person, different_people]}
-        class: {type: string, enum: [strong, probable, conflicting]}
+        class: {type: string, enum: [strong, probable, conflicting, withheld], description: withheld when a signal the review was made on is no longer visible.}
         agree: {type: array, items: {type: string}}
         disagree: {type: array, items: {type: string}}
         reviewed_at: {type: string, format: date-time}
