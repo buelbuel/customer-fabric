@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -150,5 +151,44 @@ func TestOperatorReadsImportReconciliation(t *testing.T) {
 	// Reads are not operator writes, so they leave no audit entry.
 	if n := s.count("operator_audit"); n != 0 {
 		t.Fatalf("reads were audited as writes: %d", n)
+	}
+}
+
+// The list returns at most 100 imports and the detail at most 1,000 quarantined lines, however much
+// history exists; counts still cover every quarantined row.
+func TestOperatorImportReadsAreBounded(t *testing.T) {
+	s := consentSetup(t)
+	issuer := newRolesIssuer(t, "source_admin")
+	h := s.kratosAPI(issuer.url)
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, `INSERT INTO source_imports(id, source, max_errors, quarantined, updated_at)
+		SELECT gen_random_uuid(), 'console', 100000, CASE WHEN n = 1 THEN 1001 ELSE 0 END, now() - n * interval '1 second'
+		FROM generate_series(1, 101) n`); err != nil {
+		t.Fatal(err)
+	}
+	var newest string
+	if err := s.pool.QueryRow(ctx, `SELECT id::text FROM source_imports ORDER BY updated_at DESC LIMIT 1`).Scan(&newest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO source_import_quarantine(import_id, line, reason)
+		SELECT $1, n, 'invalid_json' FROM generate_series(1, 1001) n`, newest); err != nil {
+		t.Fatal(err)
+	}
+
+	list := operatorSession(h, "GET", "/v1/operator/imports", "")
+	var listed struct {
+		Items []platform.ImportReconciliation `json:"items"`
+	}
+	if list.Code != 200 || json.Unmarshal(list.Body.Bytes(), &listed) != nil || len(listed.Items) != 100 || listed.Items[0].ID != newest {
+		t.Fatalf("list: %d, %d items", list.Code, len(listed.Items))
+	}
+	detail := operatorSession(h, "GET", "/v1/operator/imports/"+newest, "")
+	var one platform.ImportReconciliationDetail
+	if detail.Code != 200 || json.Unmarshal(detail.Body.Bytes(), &one) != nil {
+		t.Fatalf("detail: %d %s", detail.Code, detail.Body.String())
+	}
+	if len(one.Quarantine) != 1000 || one.Quarantine[0].Line != 1 || one.Quarantine[999].Line != 1000 ||
+		len(one.QuarantineReasons) != 1 || one.QuarantineReasons[0].Count != 1001 || one.Quarantined != 1001 {
+		t.Fatalf("detail bounds: %d lines, reasons %+v, quarantined %d", len(one.Quarantine), one.QuarantineReasons, one.Quarantined)
 	}
 }
