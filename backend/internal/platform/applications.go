@@ -2,6 +2,8 @@ package platform
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -30,7 +32,7 @@ type Application struct {
 	RedirectURIs []string  `json:"redirect_uris"`
 	Scopes       []string  `json:"scopes"`
 	CreatedAt    time.Time `json:"created_at"`
-	// ClientSecret is returned once, when a confidential application is registered.
+	// ClientSecret is returned once: when a confidential application is registered or its secret rotated.
 	ClientSecret string `json:"client_secret,omitempty"`
 }
 
@@ -121,7 +123,33 @@ func (a *API) hydra(r *http.Request, method, path string, body, out any) (int, e
 	return res.StatusCode, err
 }
 
-// serveApplications registers, lists and deletes OAuth applications for operators with application_admin.
+// client builds the Hydra client a validated request registers: authorization code, plus refresh tokens
+// when offline_access is granted; a public client authenticates with PKCE only.
+func (req applicationRequest) client() hydraClient {
+	c := hydraClient{ClientName: strings.TrimSpace(req.Name), RedirectURIs: req.RedirectURIs, GrantTypes: []string{"authorization_code"},
+		ResponseTypes: []string{"code"}, Scope: strings.Join(req.Scopes, " "), Audience: []string{"customer-fabric-api"}, TokenAuthMethod: "client_secret_basic"}
+	if slices.Contains(req.Scopes, "offline_access") {
+		c.GrantTypes = append(c.GrantTypes, "refresh_token")
+	}
+	if req.Type == "public" {
+		c.TokenAuthMethod = "none"
+	}
+	return c
+}
+
+// newClientSecret is a confidential client's secret: 32 random bytes, base64url encoded.
+func newClientSecret() (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b[:]), nil
+}
+
+// serveApplications registers, lists, updates, rotates and deletes OAuth applications for operators with
+// application_admin. An update replaces the name, redirect URIs and scopes but never the client type or
+// secret; a rotation replaces a confidential client's secret, returned once, and the old secret stops
+// working at once.
 func (a *API) serveApplications(w http.ResponseWriter, r *http.Request) {
 	if a.Config.HydraAdminURL == "" {
 		writeProblem(w, problem(404, "Not found", "OAuth applications are not configured."))
@@ -129,8 +157,12 @@ func (a *API) serveApplications(w http.ResponseWriter, r *http.Request) {
 	}
 	id := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, operatorApplicationsPath), "/")
 	methods := []string{http.MethodGet, http.MethodPost}
+	rotate := false
 	if id != "" {
-		methods = []string{http.MethodDelete}
+		methods = []string{http.MethodPut, http.MethodDelete}
+		if before, ok := strings.CutSuffix(id, "/secret"); ok {
+			id, rotate, methods = before, true, []string{http.MethodPost}
+		}
 		if !clientID.MatchString(id) {
 			writeProblem(w, problem(404, "Not found", "Unknown API resource."))
 			return
@@ -146,6 +178,10 @@ func (a *API) serveApplications(w http.ResponseWriter, r *http.Request) {
 	}
 	unavailable := func() {
 		writeProblem(w, problem(503, "Authorization service unavailable", "The OAuth provider could not be reached."))
+	}
+	if r.Method == http.MethodPut || rotate {
+		a.changeApplication(w, r, id, rotate, unavailable)
+		return
 	}
 	switch r.Method {
 	case http.MethodGet:
@@ -179,19 +215,81 @@ func (a *API) serveApplications(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, problem(422, "Invalid application", err.Error()))
 			return
 		}
-		client := hydraClient{ClientName: strings.TrimSpace(req.Name), RedirectURIs: req.RedirectURIs, GrantTypes: []string{"authorization_code"},
-			ResponseTypes: []string{"code"}, Scope: strings.Join(req.Scopes, " "), Audience: []string{"customer-fabric-api"}, TokenAuthMethod: "client_secret_basic"}
-		if slices.Contains(req.Scopes, "offline_access") {
-			client.GrantTypes = append(client.GrantTypes, "refresh_token")
-		}
-		if req.Type == "public" {
-			client.TokenAuthMethod = "none"
-		}
 		var created hydraClient
-		if status, err := a.hydra(r, http.MethodPost, "/admin/clients", client, &created); err != nil || status != http.StatusCreated {
+		if status, err := a.hydra(r, http.MethodPost, "/admin/clients", req.client(), &created); err != nil || status != http.StatusCreated {
 			unavailable()
 			return
 		}
 		writeJSON(w, 201, applicationFrom(created))
 	}
+}
+
+// changeApplication updates an application's registration or rotates its secret. Hydra replaces a client
+// whole on PUT and keeps its stored secret when none is sent, so an update sends no secret and a rotation
+// sends only the new one alongside the unchanged registration.
+func (a *API) changeApplication(w http.ResponseWriter, r *http.Request, id string, rotate bool, unavailable func()) {
+	path := "/admin/clients/" + url.PathEscape(id)
+	var current hydraClient
+	status, err := a.hydra(r, http.MethodGet, path, nil, &current)
+	switch {
+	case err != nil || status >= 500:
+		unavailable()
+		return
+	case status == http.StatusNotFound:
+		writeProblem(w, problem(404, "Not found", "Unknown application."))
+		return
+	case status != http.StatusOK:
+		unavailable()
+		return
+	}
+	existing := applicationFrom(current)
+	// An update replaces the whole registration, so every field is required; a rotation keeps it unchanged.
+	var req applicationRequest
+	if rotate {
+		req = applicationRequest{Name: existing.Name, Type: existing.Type, RedirectURIs: existing.RedirectURIs, Scopes: existing.Scopes}
+		if n, _ := io.ReadFull(http.MaxBytesReader(w, r.Body, 1), make([]byte, 1)); n > 0 {
+			writeProblem(w, problem(400, "Invalid request", "A secret rotation takes no request body."))
+			return
+		}
+		if existing.Type != "confidential" {
+			writeProblem(w, problem(409, "Not a confidential application", "Public applications use PKCE and have no secret."))
+			return
+		}
+	} else {
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		if req.Type != existing.Type {
+			writeProblem(w, problem(422, "Invalid application", "type cannot change; register a new application instead"))
+			return
+		}
+		if err := req.validate(); err != nil {
+			writeProblem(w, problem(422, "Invalid application", err.Error()))
+			return
+		}
+	}
+	client := req.client()
+	client.ClientID = current.ClientID
+	if rotate {
+		if client.ClientSecret, err = newClientSecret(); err != nil {
+			fail(w, err)
+			return
+		}
+	}
+	var updated hydraClient
+	status, err = a.hydra(r, http.MethodPut, path, client, &updated)
+	switch {
+	case status == http.StatusNotFound:
+		writeProblem(w, problem(404, "Not found", "Unknown application."))
+		return
+	case err != nil || status != http.StatusOK:
+		unavailable()
+		return
+	}
+	app := applicationFrom(updated)
+	app.ClientSecret = ""
+	if rotate {
+		app.ClientSecret = client.ClientSecret
+	}
+	writeJSON(w, 200, app)
 }

@@ -10,7 +10,7 @@ Customer applications sign customers in through **Ory Hydra** (OAuth 2.0 / OpenI
 - **Authorization code with PKCE**, enforced for public clients; no implicit or password grants. Redirect URIs match exactly.
 - **OAuth consent is not purpose consent.** Granting an app the `profile.read` scope lets it read the customer's own profile fields through the API on their behalf. It is never evidence for a processing purpose; marketing and other purposes stay in the consent registry (ADR 0009).
 - **Access tokens are JWTs** signed by Hydra. The API verifies them against Hydra's JWKS (issuer, audience `customer-fabric-api`, expiry and scope) without calling Hydra per request.
-- **Applications are registered by operators** with the `application_admin` role, through Customer Fabric's API, which writes to Hydra's admin API. Hydra's admin port is never published.
+- **Applications are registered by operators** with the `application_admin` role, through Customer Fabric's API, which writes to Hydra's admin API. Hydra's admin port is never published. Operators list, update (name, redirect URIs, scopes; never the client type), rotate a confidential client's secret (returned once; the old secret stops working at once) and delete applications. Secrets are never listed, logged or audited.
 - Hydra keeps its own PostgreSQL database; Customer Fabric does not read Hydra tables.
 
 ## Known gaps
