@@ -149,6 +149,8 @@ func TestTypedAttributesGovernSourceEvents(t *testing.T) {
 		t.Fatal("an untyped value recorded a revision")
 	}
 
+	// The operator read discloses only governed attributes.
+	s.expect(s.call("POST", "/v1/operator/attributes/tier/access", `{"readers":["operator"],"sources":["importer"]}`, operatorToken), 201)
 	profile := s.call("GET", "/v1/operator/profiles/"+crm.profile, "", operatorToken)
 	s.expect(profile, 200)
 	if !strings.Contains(profile.Body.String(), `"attribute_revision":1`) {

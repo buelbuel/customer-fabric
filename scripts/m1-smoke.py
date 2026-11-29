@@ -201,7 +201,10 @@ def main():
     }, {**source_auth, "Idempotency-Key": "m1-smoke-" + suffix}, read_json=True)
     crm_path = OPERATOR + "/" + str(uuid.UUID(crm["id"]))
     crm_before = request(API, "GET", crm_path, 200, headers=operator_auth, read_json=True)
-    require(crm_before["attributes"]["email"] == email, "Synthetic CRM profile did not retain its email")
+    # Operator reads disclose only governed attributes (ADR 0018), so the role alone shows the record but not
+    # its undefined email; its version still proves later steps leave it untouched.
+    require(crm_before["records"][0]["version"] == 1 and "email" not in crm_before["attributes"]
+            and crm_before["records"][0]["attributes"] == {}, "An ungoverned CRM attribute was disclosed to the operator")
     request(API, "GET", SOURCE + "/" + crm["id"], 403, headers=source_auth)
 
     token = create_verified_session(email)

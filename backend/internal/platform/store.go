@@ -229,8 +229,20 @@ func applyMutation(ctx context.Context, q *db.Queries, source, key, hash, id str
 }
 
 // Get reads the unified customer a profile belongs to (ADR 0018); any member ID names it. Attributes are
-// resolved per attribute from the members' live values under the configured policies.
+// resolved per attribute from the members' live values under the configured policies. It is ungoverned:
+// operator reads use GetFor.
 func (s Store) Get(ctx context.Context, id string) (profiles.Customer, error) {
+	return s.get(ctx, id, nil)
+}
+
+// GetFor reads the unified customer as reader may see it under the attribute access policies. The
+// customer, its resolution and the definitions and policies come from one snapshot, so a policy change
+// or withdrawal applies to the next read and a read never mixes states.
+func (s Store) GetFor(ctx context.Context, id string, reader profiles.Reader) (profiles.Customer, error) {
+	return s.get(ctx, id, &reader)
+}
+
+func (s Store) get(ctx context.Context, id string, reader *profiles.Reader) (profiles.Customer, error) {
 	c := profiles.Customer{Aliases: []string{}, Attributes: map[string]json.RawMessage{}, ResolvedFrom: map[string]string{},
 		Resolution: map[string]profiles.Resolution{}, Records: []profiles.SourceRecord{}, Identifiers: []profiles.Identifier{}, Provenance: []profiles.Decision{}}
 	// A consistent snapshot keeps the members, their values, identifiers and history aligned.
@@ -315,6 +327,32 @@ func (s Store) Get(ctx context.Context, id string) (profiles.Customer, error) {
 			c.Attributes[path], c.ResolvedFrom[path] = chosen.Value, chosen.Record
 		}
 		c.Resolution[path] = profiles.Explain(policies[path], candidates)
+	}
+	if reader != nil {
+		paths := []string{}
+		seen := map[string]bool{}
+		add := func(path string) {
+			if !seen[path] {
+				seen[path] = true
+				paths = append(paths, path)
+			}
+		}
+		for path := range byPath {
+			add(path)
+		}
+		for _, r := range c.Records {
+			for path := range r.Attributes {
+				add(path)
+			}
+		}
+		for _, d := range c.Provenance {
+			add(d.Path)
+		}
+		governance, err := loadGovernance(ctx, q, paths)
+		if err != nil {
+			return c, err
+		}
+		c = profiles.Disclose(c, *reader, governance)
 	}
 	return c, tx.Commit(ctx)
 }

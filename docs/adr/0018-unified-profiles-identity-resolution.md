@@ -80,6 +80,15 @@ A unified customer's attributes are resolved per attribute from its members' val
   - a removal withdraws only that source's value.
 - **Readers:**
   - The operator profile API lists unified customers by canonical ID and shows each one: aliases, members with their own values and versions, resolved attributes with the record each comes from, identifiers and provenance. Its identity history lists links and decisions.
+  - **Operator reads are governed by the attribute access policies** (decided 2026-11-29). Identity resolution decides which records belong together, attribute resolution the canonical value, and authorization what each reader sees; the three stay separate. The `profile_reader` role permits the call, never the data, and disclosure denies by default:
+    - an attribute is disclosed only if it is defined and its current access policy names the `operator` reader; within it, only contributions from sources the policy names appear, in resolved values, record values, explanations and provenance;
+    - if the canonical value comes from a source the policy does not name, the whole attribute is withheld for that reader. No lower-ranked value is presented as the canonical one, and nothing shows that a value was withheld;
+    - explanations rank, compare and name only visible contributions and sources, so hidden values cannot be inferred from candidate counts, conflict flags, source priorities, record IDs or timestamps;
+    - definitions, policies and data are read in one snapshot per request, so a policy change or withdrawal applies to the next read; nothing is cached;
+    - disclosure never changes contributions, links or provenance;
+    - customer, record and identifier metadata (canonical and alias IDs, record versions and times, source identifiers) are identity data, not attribute data, and stay visible to the role;
+    - the governed customer view shares the same disclosure rule; it lists every visible value without choosing, while this read withholds an attribute whose canonical value is hidden;
+    - unrestricted access for troubleshooting would be a separate, explicitly authorized and audited capability; none exists.
   - Each attribute's resolution is explained, as the same computation, on the same snapshot: the rule applied (the policy, or `earliest_held`), whether members' live values conflict, and every member's contribution ranked as the rule ranks it, with its source, record, value, and contribution and update times. Withdrawals are listed and never selected. Only operator reads carry the explanation, because it names the resolution policies. Added 2026-11-29 for [#76](https://github.com/buelbuel/customer-fabric/issues/76).
   - The governed customer view, matching, consent, segments and activation keep reading source records, unchanged.
 - **Not done here:**

@@ -1811,7 +1811,15 @@ paths:
           description: >-
             The unified customer the profile belongs to (ADR 0018), named by its canonical ID; any member ID
             reads it. Its attributes are resolved per attribute under the resolution policies; every record's
-            own values, identifiers and up to 100 recent attribute decisions per record are included.
+            own values, identifiers and up to 100 recent attribute decisions per record are included, but only as
+            far as the attribute access policies let the operator reader see them. The profile_reader role
+            permits the call, never the data. An attribute is disclosed only if it is defined and its current
+            access policy names the operator reader; within it, only contributions from sources the policy names
+            appear, in record values, explanations and provenance. If the canonical value comes from a source
+            the policy does not name, the whole attribute is withheld: no lower-ranked value stands in for it,
+            and nothing shows that it exists. Explanations compare and rank only visible contributions.
+            Definitions, policies and data are read in one snapshot. Customer, record and identifier metadata
+            are not attribute data and are not governed by access policies.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/UnifiedCustomer'}
@@ -5202,10 +5210,11 @@ components:
         resolution:
           type: object
           description: >-
-            How each attribute a member has contributed to or removed was resolved. The first candidate of an attribute with a
-            live value is the resolved value; an attribute whose contributions are all withdrawn has no selected candidate and
-            no resolved value. Operator reads only, and absent when no member has contributed; source credentials never
-            receive it, because it names the resolution policies.
+            How each disclosed attribute was resolved, over the contributions the operator may see. The first candidate of an
+            attribute with a resolved value is that value; an attribute whose visible contributions are all withdrawn has no
+            selected candidate and no resolved value. conflict compares, and source_priority names, visible contributions and
+            sources only. Operator reads only, and absent when nothing is disclosed; source credentials never receive it,
+            because it names the resolution policies.
           additionalProperties: {$ref: '#/components/schemas/AttributeResolution'}
         records:
           type: array

@@ -447,8 +447,14 @@ await plainJSON(api, 'PATCH', `/v1/profiles/${collectionRecord.id}`, 422, {heade
   body: {set: {[collectionPath.split('/').pop()!]: ['a', 'b', 'c', 'd']}}});
 await plainJSON(api, 'PATCH', `/v1/profiles/${collectionRecord.id}`, 422, {headers: {...importer, 'Idempotency-Key': uuid(), 'If-Match': '"1"'},
   body: {set: {[collectionPath.split('/').pop()!]: ['a', null]}}});
+// Operator reads deny by default (ADR 0018): the profile_reader role alone discloses no attribute.
+const collectionName = collectionPath.split('/').pop()!;
+const ungoverned = await call('GET', `/v1/operator/profiles/${collectionRecord.id}`, 200, {headers: operator});
+assert.equal(ungoverned.attributes[collectionName], undefined, 'an attribute without an access policy was disclosed');
+assert.equal(ungoverned.records[0].attributes[collectionName], undefined, 'a record value without an access policy was disclosed');
+await call('POST', `${collectionPath}/access`, 201, {headers: operator, body: {readers: ['operator'], sources: ['importer']}});
 const collectionRead = await call('GET', `/v1/operator/profiles/${collectionRecord.id}`, 200, {headers: operator});
-assert.deepEqual(collectionRead.attributes[collectionPath.split('/').pop()!], ['café', '音楽']);
+assert.deepEqual(collectionRead.attributes[collectionName], ['café', '音楽']);
 
 const accessPath = `${attributePath}/access`;
 const accessGrant = {readers: ['operator', 'segmentation'], sources: ['importer']};
@@ -925,6 +931,24 @@ await call('PUT', `${keyPath}/customer_number`, 401, {headers: importer, body: {
 await call('PUT', `${keyPath}/customer_number`, 422, {headers: operator, body: {sources: ['console']}});
 await call('PUT', `${keyPath}/customer_number`, 200, {headers: operator, body: {sources: ['console', 'importer']}});
 assert.ok((await call('GET', keyPath, 200, {headers: operator})).items.some((k: any) => k.namespace === 'customer_number'));
+// Operator reads disclose only governed attributes, so this scenario lets operators read both from both
+// sources. The database persists between local runs, so existing definitions and policies are reused.
+const discloseToOperator = async (path: string, sources: string[]) => {
+  const definition = `${attributeDefinitions}/${path}`;
+  const known = await fetch(api + definition, {headers: operator, redirect: 'error'});
+  await known.arrayBuffer();
+  if (known.status === 404) await call('POST', definition, 201, {headers: operator, body: {type: 'string'}});
+  const revisions = (await call('GET', `${definition}/access`, 200, {headers: operator})).items;
+  const latest = revisions.reduce((a: any, b: any) => (!a || b.revision > a.revision ? b : a), undefined);
+  if (!latest) {
+    await call('POST', `${definition}/access`, 201, {headers: operator, body: {readers: ['operator'], sources}});
+  } else if (!latest.readers.includes('operator') || !sources.every(source => latest.sources.includes(source))) {
+    await call('POST', `${definition}/access`, 201, {headers: {...operator, 'If-Match': `"${latest.revision}"`},
+      body: {readers: [...new Set([...latest.readers, 'operator'])], sources: [...new Set([...latest.sources, ...sources])]}});
+  }
+};
+await discloseToOperator('display_name', ['console', 'importer']);
+await discloseToOperator('loyalty_points', ['console', 'importer']);
 // The reconciler in the API process unites the existing records shortly after.
 const customerOf = (id: string) => call('GET', `/v1/operator/profiles/${id}`, 200, {headers: operator});
 let unifiedCustomer = await customerOf(shopRecord);
@@ -937,6 +961,8 @@ assert.deepEqual(unifiedCustomer.aliases, [shopRecord]);
 assert.equal(unifiedCustomer.attributes.display_name, 'Synthetic unified');
 assert.equal(unifiedCustomer.attributes.loyalty_points, '10');
 assert.equal(unifiedCustomer.records.find((r: any) => r.id === shopRecord).attributes.display_name, 'Synthetic overlap');
+assert.equal(unifiedCustomer.resolution.display_name.conflict, true);
+assert.equal(unifiedCustomer.resolution.display_name.candidates[0].record, unified);
 // A write to the unified ID reaches the source's own record.
 const routed = await plainJSON(api, 'PATCH', `/v1/profiles/${unified}`, 200, {headers: {...importer, 'Idempotency-Key': uuid(), 'If-Match': '"1"'}, body: {set: {loyalty_points: '11'}}});
 assert.equal(routed.id, shopRecord);

@@ -30,6 +30,17 @@ func trustKey(t *testing.T, h http.Handler, operator, namespace string, sources 
 	}
 }
 
+// disclose lets the operator reader see path from sources (ADR 0018 reads deny by default): it defines
+// path as a string when no definition exists, then sets its first access policy.
+func (s *suite) disclose(path string, sources ...string) {
+	s.t.Helper()
+	if s.request("GET", "/v1/operator/attributes/"+path, "", "", viewOperator, "").Code == 404 {
+		s.expect(s.request("POST", "/v1/operator/attributes/"+path, `{"type":"string"}`, "", viewOperator, ""), 201)
+	}
+	policy, _ := json.Marshal(map[string]any{"readers": []string{"operator"}, "sources": sources})
+	s.expect(s.request("POST", "/v1/operator/attributes/"+path+"/access", string(policy), "", viewOperator, ""), 201)
+}
+
 // record creates a source's record and returns its ID.
 func (s *suite) record(token, body string) string {
 	s.t.Helper()
@@ -113,6 +124,9 @@ func (s *suite) countWhere(query string, args ...any) int {
 // writes only its own record, also through the unified ID.
 func TestSourceRecordsUniteIntoOneCustomer(t *testing.T) {
 	s := setup(t)
+	for _, path := range []string{"display_name", "tier", "loyalty_points"} {
+		s.disclose(path, "console", "importer")
+	}
 	trustKey(t, s.h, viewOperator, "customer_number", "console", "importer")
 	ada := s.record(tokenA, `{"set":{"display_name":"Alice","tier":"gold"},"identifiers":[{"namespace":"crm","value":"sf-003"},{"namespace":"customer_number","value":"C-1001"}]}`)
 
@@ -376,6 +390,7 @@ func TestRestrictedRecordsLeaveTheirCustomer(t *testing.T) {
 // An import row creating a record presenting a trusted key unites like a direct create.
 func TestImportedRecordsUnite(t *testing.T) {
 	s := setupLinking(t)
+	s.suite.disclose("loyalty_points", "console", "importer")
 	trustKey(t, s.h, viewOperator, "customer_number", "console", "importer")
 	ada := s.record(tokenA, `{"identifiers":[{"namespace":"customer_number","value":"K5"}]}`)
 	imp := s.startImport(tokenB, `{"max_errors":0}`)
