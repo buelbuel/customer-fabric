@@ -265,6 +265,32 @@ func TestDestinationSecretMigrationNeverDropsDestinations(t *testing.T) {
 	}
 }
 
+// Rolling back the collection migration refuses while a collection definition exists, rather than
+// turning it into a scalar definition over stored arrays.
+func TestCollectionMigrationNeverDropsCollectionDefinitions(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	db := stdlib.OpenDBFromPool(pool)
+	defer db.Close()
+	provider, err := goose.NewProvider(goose.DialectPostgres, db, files, goose.WithDisableGlobalRegistry(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 38); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO attribute_definitions(path, revision, type, max_items) VALUES ('interests', 1, 'string', 5)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 37); err == nil {
+		t.Fatal("rolled back over a collection definition")
+	}
+	var items int
+	if err := pool.QueryRow(ctx, `SELECT max_items FROM attribute_definitions WHERE path = 'interests'`).Scan(&items); err != nil || items != 5 {
+		t.Fatalf("the refused rollback changed the definition: %d %v", items, err)
+	}
+}
+
 // The commit fence keeps every decision existing rows' times gave: for each change, the subscriptions
 // selected by commit epoch are exactly those its time selected before, ties and suspensions included.
 func TestCommitFenceBackfillKeepsTimeDecisions(t *testing.T) {
