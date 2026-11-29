@@ -1,6 +1,6 @@
 # Customer Fabric roadmap
 
-**Canonical planning source:** [roadmap #8](https://github.com/buelbuel/customer-fabric/issues/8) and its stage epics. This file shows what works now and what comes next; it is not a second backlog. Everything runs on synthetic data only.
+**Canonical planning source:** [roadmap #8](https://github.com/buelbuel/customer-fabric/issues/8) and its stage epics. This file shows what works now and what comes next; it is not a second backlog. Capability-level status with test evidence is in the [v1 capability matrix](v1-capabilities.md). Everything runs on synthetic data only.
 
 ## Status
 
