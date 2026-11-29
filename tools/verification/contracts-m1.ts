@@ -1045,8 +1045,9 @@ const applications = '/v1/operator/applications';
 await call('GET', applications, 401, {headers: importer});
 await call('POST', applications, 422, {headers: operator, body: {name: 'Bad', type: 'public', redirect_uris: ['http://example.test/cb'], scopes: ['openid']}});
 const confidential = await call('POST', applications, 201, {headers: operator,
-  body: {name: 'Contract App', type: 'confidential', redirect_uris: ['https://app.example.test/callback'], scopes: ['openid', 'profile.read']}});
+  body: {name: 'Contract App', type: 'confidential', redirect_uris: ['https://app.example.test/callback'], post_logout_redirect_uris: ['https://app.example.test/signed-out'], scopes: ['openid', 'profile.read']}});
 assert.ok(confidential.client_secret, 'a confidential application receives its secret once');
+assert.deepEqual(confidential.post_logout_redirect_uris, ['https://app.example.test/signed-out']);
 const registeredApps = await call('GET', applications, 200, {headers: operator});
 assert.ok(registeredApps.items.some((item: any) => item.client_id === confidential.client_id && item.client_secret === undefined));
 // Which secret Hydra accepts, asked at its token endpoint with an unusable code: 401 invalid_client for a
@@ -1063,7 +1064,8 @@ assert.ok(await hydraAccepts(confidential.client_secret), 'the registered secret
 assert.ok(!(await hydraAccepts('not-the-secret')), 'a wrong secret is refused');
 // An update replaces the registration but keeps the secret; the type cannot change.
 const appPath = `${applications}/${confidential.client_id}`;
-const appUpdate = {name: 'Contract App EU', type: 'confidential', redirect_uris: ['https://app.example.test/callback', 'https://app.example.test/second'], scopes: ['openid', 'profile.read', 'offline_access']};
+const appUpdate = {name: 'Contract App EU', type: 'confidential', redirect_uris: ['https://app.example.test/callback', 'https://app.example.test/second'],
+  post_logout_redirect_uris: ['https://app.example.test/goodbye'], scopes: ['openid', 'profile.read', 'offline_access']};
 await call('PUT', appPath, 401, {headers: importer, body: appUpdate});
 await call('PUT', appPath, 422, {headers: operator, body: {...appUpdate, type: 'public'}});
 await call('PUT', `${applications}/contract-unknown-app`, 404, {headers: operator, body: appUpdate});
@@ -1071,6 +1073,9 @@ const updatedApp = await call('PUT', appPath, 200, {headers: operator, body: app
 assert.equal(updatedApp.name, 'Contract App EU');
 assert.equal(updatedApp.client_secret, undefined);
 assert.deepEqual(updatedApp.redirect_uris, appUpdate.redirect_uris);
+assert.deepEqual(updatedApp.post_logout_redirect_uris, appUpdate.post_logout_redirect_uris);
+assert.ok((await call('GET', applications, 200, {headers: operator})).items.some((item: any) =>
+  item.client_id === confidential.client_id && item.post_logout_redirect_uris.includes('https://app.example.test/goodbye')), 'Hydra stored the post-logout URI');
 assert.equal(updatedApp.created_at, confidential.created_at, 'an update keeps the registration time');
 assert.ok(await hydraAccepts(confidential.client_secret), 'an update kept the secret');
 // A rotation returns a new secret once; Hydra refuses the old one at once.
