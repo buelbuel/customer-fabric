@@ -48,7 +48,7 @@ type MatchCandidate struct {
 
 // FindMatchCandidates compares one source record with every other active source record that could be a
 // candidate, in one read-only snapshot. A value takes part only if its attribute is defined, its access
-// policy grants the matching reader for the record's source, and that source owns it. The population is
+// policy grants both the matching and the operator reader for the record's source, and that source owns it. The population is
 // not capped: the snapshot is scanned for records sharing an identifier with the target, and only those
 // are loaded and compared. Nothing derived from the values is stored.
 func (s Store) FindMatchCandidates(ctx context.Context, profileID string) (MatchCandidates, error) {
@@ -241,13 +241,79 @@ func (s Store) ReviewMatch(ctx context.Context, profileID, candidateID, decision
 	return review, err
 }
 
-// MatchReviews lists the decisions involving a record, newest first.
+// ClassWithheld replaces a review's stored class when any of its signals is no longer visible, since the
+// class encodes the signals too.
+const ClassWithheld = "withheld"
+
+// MatchReviews lists the decisions involving a record, newest first. A review keeps the class and signals
+// shown when it was made, but each read discloses them only under the current policies (ADR 0018): a
+// signal appears only while its attribute is granted to both the matching and the operator reader for
+// both records' sources, and the class is withheld once any signal is not. Reviews, policies and sources
+// come from one snapshot.
 func (s Store) MatchReviews(ctx context.Context, profileID string) ([]MatchReview, error) {
-	rows, err := db.New(s.Pool).ListMatchReviews(ctx, profileID)
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	q := db.New(s.Pool).WithTx(tx)
+	rows, err := q.ListMatchReviews(ctx, profileID)
+	if err != nil {
+		return nil, err
+	}
+	governance, err := loadGovernance(ctx, q, matchPaths)
+	if err != nil {
+		return nil, err
+	}
+	sources := map[string]string{}
+	source := func(id string) (string, error) {
+		if src, ok := sources[id]; ok {
+			return src, nil
+		}
+		creator, err := q.RecordCreator(ctx, id)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
+		sources[id] = creator.String
+		return creator.String, nil
+	}
 	out := make([]MatchReview, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, MatchReview{ID: r.ID, ProfileID: r.ProfileID, CandidateProfileID: r.CandidateProfileID, Decision: r.Decision,
-			Class: r.Class, Agree: r.Agree, Disagree: r.Disagree, ReviewedAt: r.ReviewedAt})
+		a, err := source(r.ProfileID)
+		if err != nil {
+			return nil, err
+		}
+		b, err := source(r.CandidateProfileID)
+		if err != nil {
+			return nil, err
+		}
+		visible := func(path string) bool {
+			policy, governed := governance.Policies[path]
+			_, defined := governance.Definitions[path]
+			ok := func(src string) bool {
+				return src != "" && policy.Allows(profiles.ReaderMatching, src) && policy.Allows(profiles.ReaderOperator, src)
+			}
+			return defined && governed && ok(a) && ok(b)
+		}
+		review := MatchReview{ID: r.ID, ProfileID: r.ProfileID, CandidateProfileID: r.CandidateProfileID, Decision: r.Decision,
+			Class: r.Class, Agree: []string{}, Disagree: []string{}, ReviewedAt: r.ReviewedAt}
+		dropped := false
+		for _, list := range []struct {
+			in  []string
+			out *[]string
+		}{{r.Agree, &review.Agree}, {r.Disagree, &review.Disagree}} {
+			for _, path := range list.in {
+				if visible(path) {
+					*list.out = append(*list.out, path)
+				} else {
+					dropped = true
+				}
+			}
+		}
+		if dropped {
+			review.Class = ClassWithheld
+		}
+		out = append(out, review)
 	}
-	return out, err
+	return out, tx.Commit(ctx)
 }

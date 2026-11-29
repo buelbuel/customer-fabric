@@ -21,7 +21,8 @@ func (s linkingSuite) candidates(profile string) (platform.MatchCandidates, stri
 	return c, res.Body.String()
 }
 
-// Candidates are proposals over values granted to the matching reader, explained by signal names only.
+// Candidates are proposals over values granted to the matching and operator readers, explained by signal
+// names only.
 func TestMatchCandidatesAreGovernedAndExplainedWithoutValues(t *testing.T) {
 	s := setupLinking(t)
 	for _, path := range []string{"email", "phone", "given_name", "family_name", "customer_reference"} {
@@ -80,6 +81,12 @@ func TestMatchCandidatesAreGovernedAndExplainedWithoutValues(t *testing.T) {
 	c, body = s.candidates(ada)
 	if c.Total != 1 || c.Candidates[0].ProfileID != lukas || strings.Contains(body, "family_name") {
 		t.Fatalf("a matching-only grant reached operators %s", body)
+	}
+	// The review made while family_name was visible now withholds that signal and its class.
+	trail = s.request("GET", "/v1/operator/profiles/"+adaERP+"/match-reviews", "", "", viewOperator, "")
+	s.expect(trail, 200)
+	if !strings.Contains(trail.Body.String(), `"decision":"same_person","class":"withheld","agree":["email"]`) || strings.Contains(trail.Body.String(), "family_name") {
+		t.Fatalf("the trail disclosed a signal operators may no longer see %s", trail.Body.String())
 	}
 	// Withdrawing matching's grant on family_name leaves email alone, which is never enough.
 	s.expect(s.request("POST", "/v1/operator/attributes/family_name/access", `{"readers":["operator"],"sources":["console","importer"]}`, "", viewOperator, `"2"`), 201)
