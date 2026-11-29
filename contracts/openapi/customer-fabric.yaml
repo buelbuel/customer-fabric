@@ -5264,6 +5264,14 @@ components:
           type: object
           description: The member record each resolved attribute comes from.
           additionalProperties: {$ref: '#/components/schemas/ID'}
+        resolution:
+          type: object
+          description: >-
+            How each attribute a member has contributed to or removed was resolved. The first candidate of an attribute with a
+            live value is the resolved value; an attribute whose contributions are all withdrawn has no selected candidate and
+            no resolved value. Operator reads only, and absent when no member has contributed; source credentials never
+            receive it, because it names the resolution policies.
+          additionalProperties: {$ref: '#/components/schemas/AttributeResolution'}
         records:
           type: array
           items:
@@ -5302,6 +5310,38 @@ components:
               outcome: {enum: [accepted, rejected]}
               rule: {enum: [source-record, first-writer-owns], description: first-writer-owns marks decisions made before ADR 0018.}
               attribute_revision: {type: integer, minimum: 1, description: Definition revision an accepted value was validated under. Absent for untyped values and removals.}
+    AttributeResolution:
+      type: object
+      additionalProperties: false
+      required: [rule, conflict, candidates]
+      properties:
+        rule:
+          type: string
+          enum: [source_priority, most_recent, earliest_held]
+          description: >-
+            The attribute's resolution policy, or earliest_held without one: the earliest value still held wins. Equally ranked
+            values fall back to the earliest value still held, then the lower record ID.
+        source_priority:
+          type: array
+          items: {type: string}
+          description: The policy's source order; present for source_priority only. Unlisted sources rank after listed ones.
+        conflict: {type: boolean, description: True when members hold different live values.}
+        candidates:
+          type: array
+          minItems: 1
+          description: Every member's contribution. Live values first in rank order, the selected one leading; then withdrawals by record ID.
+          items:
+            type: object
+            additionalProperties: false
+            required: [record, source, selected, withdrawn, contributed_at, updated_at]
+            properties:
+              record: {$ref: '#/components/schemas/ID'}
+              source: {type: string}
+              value: {$ref: '#/components/schemas/AttributeValue', description: Absent for a withdrawal.}
+              selected: {type: boolean}
+              withdrawn: {type: boolean}
+              contributed_at: {type: string, format: date-time, description: 'For a live value, when the record began holding a value for this attribute without a withdrawal since; later changes keep it. For a withdrawal, when the withdrawn value began, or the removal time if the record never held one.'}
+              updated_at: {type: string, format: date-time, description: 'When the record last wrote this attribute: its last change, or for a withdrawal the removal.'}
     Problem:
       type: object
       required: [type, title, status, detail]
