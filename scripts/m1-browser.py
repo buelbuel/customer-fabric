@@ -278,7 +278,9 @@ def oidc_journey(page):
         page.goto(origin + "/oauth2/sessions/logout")
         page.get_by_role("heading", name="Sign out of applications?").wait_for()
         page.get_by_role("button", name="Stay signed in").click()
-        page.wait_for_url(origin + "/account**", timeout=20000)
+        # The form's response continues to /account by a meta refresh; wait for that page itself.
+        page.wait_for_url(lambda url: urlsplit(url).path == "/account", timeout=20000)
+        page.wait_for_load_state()
 
     logout("http://127.0.0.1:47321/elsewhere")
     native.require(not captured and page.url.startswith(origin + "/account/error") and "invalid_request" in page.url,
