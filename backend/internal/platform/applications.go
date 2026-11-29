@@ -224,9 +224,12 @@ func (a *API) serveApplications(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// changeApplication updates an application's registration or rotates its secret. Hydra replaces a client
-// whole on PUT and keeps its stored secret when none is sent, so an update sends no secret and a rotation
-// sends only the new one alongside the unchanged registration.
+// changeApplication updates an application's registration or rotates its secret with a JSON Patch, so
+// each touches only the fields it owns: a rotation replaces only the secret and an update only the name,
+// redirect URIs, scopes and grants. Neither can undo the other, and Hydra settings Customer Fabric does
+// not manage survive. A test operation pins the client's authentication method, so a client changed
+// meanwhile is refused rather than overwritten. Clients using an authentication method Customer Fabric
+// does not register are managed elsewhere and refused.
 func (a *API) changeApplication(w http.ResponseWriter, r *http.Request, id string, rotate bool, unavailable func()) {
 	path := "/admin/clients/" + url.PathEscape(id)
 	var current hydraClient
@@ -242,11 +245,19 @@ func (a *API) changeApplication(w http.ResponseWriter, r *http.Request, id strin
 		unavailable()
 		return
 	}
+	if current.TokenAuthMethod != "client_secret_basic" && current.TokenAuthMethod != "none" {
+		writeProblem(w, problem(409, "Application managed elsewhere", "This client uses an authentication method Customer Fabric does not register."))
+		return
+	}
 	existing := applicationFrom(current)
-	// An update replaces the whole registration, so every field is required; a rotation keeps it unchanged.
-	var req applicationRequest
+	type op struct {
+		Op    string `json:"op"`
+		Path  string `json:"path"`
+		Value any    `json:"value"`
+	}
+	ops := []op{{"test", "/token_endpoint_auth_method", current.TokenAuthMethod}}
+	secret := ""
 	if rotate {
-		req = applicationRequest{Name: existing.Name, Type: existing.Type, RedirectURIs: existing.RedirectURIs, Scopes: existing.Scopes}
 		if n, _ := io.ReadFull(http.MaxBytesReader(w, r.Body, 1), make([]byte, 1)); n > 0 {
 			writeProblem(w, problem(400, "Invalid request", "A secret rotation takes no request body."))
 			return
@@ -255,7 +266,14 @@ func (a *API) changeApplication(w http.ResponseWriter, r *http.Request, id strin
 			writeProblem(w, problem(409, "Not a confidential application", "Public applications use PKCE and have no secret."))
 			return
 		}
+		if secret, err = newClientSecret(); err != nil {
+			fail(w, err)
+			return
+		}
+		ops = append(ops, op{"replace", "/client_secret", secret})
 	} else {
+		// An update replaces the whole registration, so every field is required.
+		var req applicationRequest
 		if !decodeJSON(w, r, &req) {
 			return
 		}
@@ -267,29 +285,26 @@ func (a *API) changeApplication(w http.ResponseWriter, r *http.Request, id strin
 			writeProblem(w, problem(422, "Invalid application", err.Error()))
 			return
 		}
-	}
-	client := req.client()
-	client.ClientID = current.ClientID
-	if rotate {
-		if client.ClientSecret, err = newClientSecret(); err != nil {
-			fail(w, err)
-			return
-		}
+		c := req.client()
+		ops = append(ops, op{"replace", "/client_name", c.ClientName}, op{"replace", "/redirect_uris", c.RedirectURIs},
+			op{"replace", "/scope", c.Scope}, op{"replace", "/grant_types", c.GrantTypes})
 	}
 	var updated hydraClient
-	status, err = a.hydra(r, http.MethodPut, path, client, &updated)
+	status, err = a.hydra(r, http.MethodPatch, path, ops, &updated)
 	switch {
+	case err == nil && status == http.StatusOK:
 	case status == http.StatusNotFound:
 		writeProblem(w, problem(404, "Not found", "Unknown application."))
 		return
-	case err != nil || status != http.StatusOK:
+	case status == http.StatusBadRequest || status == http.StatusConflict:
+		writeProblem(w, problem(409, "Application changed", "The application changed while it was being updated; read it and retry."))
+		return
+	default:
 		unavailable()
 		return
 	}
 	app := applicationFrom(updated)
-	app.ClientSecret = ""
-	if rotate {
-		app.ClientSecret = client.ClientSecret
-	}
+	// Hydra's patch response may report the time of the change; the registration time is the stored one.
+	app.CreatedAt, app.ClientSecret = current.CreatedAt, secret
 	writeJSON(w, 200, app)
 }

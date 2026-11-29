@@ -2038,7 +2038,9 @@ paths:
       operationId: updateApplication
       description: >-
         Replace an application's name, redirect URIs and scopes under the registration policy. The client type never changes
-        (register a new application instead), and the secret is kept and never returned. Requires application_admin.
+        (register a new application instead), and the secret is kept and never returned. Settings Customer Fabric does not
+        manage are left unchanged. 409 for a client using an authentication method Customer Fabric does not register, or one
+        that changed during the update. Requires application_admin.
       security:
         - operatorBearer: []
         - operatorCookie: []
@@ -2058,6 +2060,7 @@ paths:
         '403': {$ref: '#/components/responses/Problem'}
         '404': {$ref: '#/components/responses/Problem'}
         '405': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
         '413': {$ref: '#/components/responses/Problem'}
         '415': {$ref: '#/components/responses/Problem'}
         '422': {$ref: '#/components/responses/Problem'}
@@ -2087,8 +2090,9 @@ paths:
       operationId: rotateApplicationSecret
       description: >-
         Replace a confidential application's secret with a new random one, returned once. The old secret stops working at
-        once; access tokens already issued stay valid until they expire. No request body. 409 for a public application, which
-        uses PKCE and has no secret. Requires application_admin.
+        once and nothing else about the application changes; access tokens already issued stay valid until they expire. No
+        request body. 409 for a public application, which uses PKCE and has no secret, or a client using an authentication
+        method Customer Fabric does not register. Requires application_admin.
       security:
         - operatorBearer: []
         - operatorCookie: []

@@ -1057,11 +1057,14 @@ const updatedApp = await call('PUT', appPath, 200, {headers: operator, body: app
 assert.equal(updatedApp.name, 'Contract App EU');
 assert.equal(updatedApp.client_secret, undefined);
 assert.deepEqual(updatedApp.redirect_uris, appUpdate.redirect_uris);
+assert.equal(updatedApp.created_at, confidential.created_at, 'an update keeps the registration time');
 assert.ok(await hydraAccepts(confidential.client_secret), 'an update kept the secret');
 // A rotation returns a new secret once; Hydra refuses the old one at once.
 const rotatedApp = await call('POST', `${appPath}/secret`, 200, {headers: operator});
 assert.ok(rotatedApp.client_secret && rotatedApp.client_secret !== confidential.client_secret);
 assert.equal(rotatedApp.name, 'Contract App EU');
+assert.deepEqual(rotatedApp.redirect_uris, appUpdate.redirect_uris, 'a rotation changes only the secret');
+assert.equal(rotatedApp.created_at, confidential.created_at, 'a rotation keeps the registration time');
 assert.ok(await hydraAccepts(rotatedApp.client_secret), 'the rotated secret authenticates');
 assert.ok(!(await hydraAccepts(confidential.client_secret)), 'the old secret stopped working');
 await call('POST', `${applications}/contract-unknown-app/secret`, 404, {headers: operator});
