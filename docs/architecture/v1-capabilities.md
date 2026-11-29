@@ -10,7 +10,7 @@ The evidence-based status of Customer Fabric's v1 capabilities ([#81](https://gi
 - **Blocked:** waiting for a security, privacy or maintainer decision.
 - **Out of scope:** an explicit non-goal.
 
-Updated 2026-11-29 from `main` at the merge of [#173](https://github.com/buelbuel/customer-fabric/pull/173). "PR" marks work under review.
+Updated 2026-11-29 from `main` at the merge of [#184](https://github.com/buelbuel/customer-fabric/pull/184). "PR" marks work under review.
 
 ## Customer identity (CDC)
 
@@ -22,8 +22,10 @@ Updated 2026-11-29 from `main` at the merge of [#173](https://github.com/buelbue
 | MFA, passkeys, social and enterprise federation for customers | Missing | customer Kratos enables password and code only | [#79](https://github.com/buelbuel/customer-fabric/issues/79), [#62](https://github.com/buelbuel/customer-fabric/issues/62) |
 | OIDC provider: authorization code with PKCE, exact redirects (Hydra) | Verified | `make m1-browser` (code flow with PKCE, exact redirects, consent, single-use codes); `oauth_tokens` test for scoped API tokens ([ADR 0012](../adr/0012-oidc-provider.md)) | [#72](https://github.com/buelbuel/customer-fabric/issues/72) |
 | Application registration: register, list, delete | Verified | `make m1-contracts` against Hydra | [#73](https://github.com/buelbuel/customer-fabric/issues/73) |
-| Application update and secret rotation | PR [#175](https://github.com/buelbuel/customer-fabric/pull/175) | `applications` test, `make m1-contracts` token-endpoint probes against Hydra | [#73](https://github.com/buelbuel/customer-fabric/issues/73) |
-| Token revocation, logout and session lifecycle across applications | Partial: access JWTs stay valid until expiry; `prompt=login` and `max_age` are not honoured | ADR 0012 known gaps | [#74](https://github.com/buelbuel/customer-fabric/issues/74) |
+| Application update and secret rotation | Verified | `applications` test, `make m1-contracts` token-endpoint probes against Hydra | [#73](https://github.com/buelbuel/customer-fabric/issues/73) |
+| Post-logout redirect URIs and per-application token lifetimes | Verified | `applications` test; `make m1-browser` (RP-initiated logout, issued token lifetime); `make m1-contracts` | [#73](https://github.com/buelbuel/customer-fabric/issues/73) |
+| Application disable and allowed CORS origins | Missing | — | [#73](https://github.com/buelbuel/customer-fabric/issues/73) |
+| Token revocation, logout and session lifecycle across applications | Partial: logout confirms non-application logouts and supports post-logout redirects; access JWTs stay valid until expiry (shortenable per application); `prompt=login` and `max_age` are not honoured; whether app logout ends the Kratos session is undecided | `logout_test.go`, `make m1-browser`; ADR 0012 known gaps | [#74](https://github.com/buelbuel/customer-fabric/issues/74), [#180](https://github.com/buelbuel/customer-fabric/issues/180) |
 | Customer-owned profile: preferences with versioned replacement | Verified | `preferences` test, `make m1-contracts` | [#75](https://github.com/buelbuel/customer-fabric/issues/75) |
 | Existing-account migration and staged cutover | Missing | — | [#82](https://github.com/buelbuel/customer-fabric/issues/82) |
 | Named operators with MFA (AAL2) and per-area roles | Verified | `operator_roles`, `operator` tests, `make operator-smoke` ([ADR 0008](../adr/0008-operator-identity.md)) | [#80](https://github.com/buelbuel/customer-fabric/issues/80) |
@@ -37,11 +39,12 @@ Updated 2026-11-29 from `main` at the merge of [#173](https://github.com/buelbue
 | Attribute access policies by reader and source | Verified | `governed_view`, `customer_view` tests, `make customer-view-demo` | [#83](https://github.com/buelbuel/customer-fabric/issues/83) |
 | Retroactive identity resolution by trusted keys; correction without data loss | Verified | `identity_resolution` test | [#76](https://github.com/buelbuel/customer-fabric/issues/76) |
 | Unified customer with per-attribute resolution policies | Verified | `identity_resolution` test | [#76](https://github.com/buelbuel/customer-fabric/issues/76) |
-| Explained resolution: rule, conflicts and ranked sources with timestamps; three-source scenario | PR [#174](https://github.com/buelbuel/customer-fabric/pull/174) | `customer360` test | [#76](https://github.com/buelbuel/customer-fabric/issues/76) |
-| Attribute access policies on the operator unified-customer read | Missing (ADR-level decision; the governed anchor view already applies them) | — | [#76](https://github.com/buelbuel/customer-fabric/issues/76) |
+| Explained resolution: rule, conflicts and ranked sources with timestamps; three-source scenario | Verified | `customer360` test | [#76](https://github.com/buelbuel/customer-fabric/issues/76) |
+| Governed, reader-scoped operator Customer 360: access policies on every operator read, nothing hidden inferable | Verified | `customer360_disclosure`, `customer_view` tests (byte-identical reads after hidden writes, snapshot consistency) | [#76](https://github.com/buelbuel/customer-fabric/issues/76) |
+| Segment previews and operational logs under the operator reader | Blocked (maintainer decision) | — | [#178](https://github.com/buelbuel/customer-fabric/issues/178) |
 | Disputes and overrides of resolved values; view benchmark at fixture scale | Missing | — | [#76](https://github.com/buelbuel/customer-fabric/issues/76) |
 | Verified enterprise associations between customers and source records | Verified | `linking` test, `make m1-linking-smoke` ([ADR 0005](../adr/0005-customer-profile-linking.md), [ADR 0007](../adr/0007-verified-enterprise-associations.md)) | PRs [#5](https://github.com/buelbuel/customer-fabric/pull/5)–[#7](https://github.com/buelbuel/customer-fabric/pull/7) |
-| Explainable match candidates and reviews, never merging | Verified | `matching`, `matching_scale` tests | [#41](https://github.com/buelbuel/customer-fabric/issues/41) |
+| Explainable match candidates and reviews, never merging, under both the matching and operator readers | Verified | `matching`, `matching_scale` tests | [#41](https://github.com/buelbuel/customer-fabric/issues/41), [#178](https://github.com/buelbuel/customer-fabric/issues/178) |
 | Behavioural event collection and anonymous-to-known stitching | Missing | — | [#77](https://github.com/buelbuel/customer-fabric/issues/77), [#78](https://github.com/buelbuel/customer-fabric/issues/78) |
 
 ## Ingestion and integrations
