@@ -256,6 +256,7 @@ func TestApplicationsUpdateAndRotateSecrets(t *testing.T) {
 		`{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid"],"access_token_lifetime":3601}`,
 		`{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid"],"refresh_token_lifetime":86400}`,
 		`{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid","offline_access"],"refresh_token_lifetime":3599}`,
+		`{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid","offline_access"],"refresh_token_lifetime":2592001}`,
 	} {
 		expect(operatorSession(h, "PUT", apps+"/"+shop.ClientID, body), 422)
 	}
@@ -264,12 +265,15 @@ func TestApplicationsUpdateAndRotateSecrets(t *testing.T) {
 	client, _, _ = hydra.state(shop.ClientID)
 	if timed.AccessTokenLifetime == nil || *timed.AccessTokenLifetime != 600 || timed.RefreshTokenLifetime == nil || *timed.RefreshTokenLifetime != 86400 ||
 		client["authorization_code_grant_access_token_lifespan"] != "10m0s" || client["refresh_token_grant_access_token_lifespan"] != "10m0s" ||
-		client["refresh_token_grant_refresh_token_lifespan"] != "24h0m0s" {
+		client["authorization_code_grant_refresh_token_lifespan"] != "24h0m0s" || client["refresh_token_grant_refresh_token_lifespan"] != "24h0m0s" {
 		t.Fatalf("lifetimes %+v stored %v", timed, client)
 	}
 	reset := decode(expect(operatorSession(h, "PUT", apps+"/"+shop.ClientID,
 		`{"name":"Synthetic shop EU","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid","offline_access"]}`), 200))
-	if client, _, _ = hydra.state(shop.ClientID); reset.AccessTokenLifetime != nil || client["authorization_code_grant_access_token_lifespan"] != nil {
+	client, _, _ = hydra.state(shop.ClientID)
+	if reset.AccessTokenLifetime != nil || reset.RefreshTokenLifetime != nil || client["authorization_code_grant_access_token_lifespan"] != nil ||
+		client["refresh_token_grant_access_token_lifespan"] != nil || client["authorization_code_grant_refresh_token_lifespan"] != nil ||
+		client["refresh_token_grant_refresh_token_lifespan"] != nil {
 		t.Fatalf("an omitted lifetime was not reset: %+v %v", reset, client)
 	}
 

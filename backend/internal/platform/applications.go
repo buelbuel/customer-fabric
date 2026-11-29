@@ -52,12 +52,13 @@ type applicationRequest struct {
 }
 
 // Token lifetime bounds, in seconds. Access tokens are verified locally and cannot be revoked before they
-// expire (ADR 0012), so an application may shorten them but never exceed the provider's hour.
+// expire (ADR 0012), so an application may shorten them but never exceed the provider's hour; refresh
+// tokens never exceed the provider's 30 days either.
 const (
 	minAccessTokenLifetime  = 5 * 60
 	maxAccessTokenLifetime  = 60 * 60
 	minRefreshTokenLifetime = 60 * 60
-	maxRefreshTokenLifetime = 90 * 24 * 60 * 60
+	maxRefreshTokenLifetime = 30 * 24 * 60 * 60
 )
 
 // exactURI accepts an absolute https URI, or http on a loopback address, without credentials or a fragment.

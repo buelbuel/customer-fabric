@@ -4917,12 +4917,16 @@ components:
           description: >-
             Seconds an access token issued to this application stays valid, from the authorization code or a refresh. Access
             tokens are verified locally and cannot be revoked early, so applications may shorten them below the provider's hour.
-            Absent means the provider's default; an update that omits it restores the default.
+            Absent means the provider's default; an update that omits it restores the default. A change applies to tokens issued
+            afterwards; tokens already issued keep their expiry.
         refresh_token_lifetime:
           type: integer
           minimum: 3600
-          maximum: 7776000
-          description: Seconds a refresh token stays valid. Needs the offline_access scope. Absent means the provider's default.
+          maximum: 2592000
+          description: >-
+            Seconds a refresh token stays valid from its issue or last refresh; each refresh issues a new one, so an application
+            that keeps refreshing keeps its access. Needs the offline_access scope. Absent means the provider's default of 30
+            days; an update that omits it restores the default. A change applies to tokens issued afterwards.
     Application:
       type: object
       additionalProperties: false

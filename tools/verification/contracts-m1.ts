@@ -1106,6 +1106,16 @@ assert.deepEqual(updatedApp.post_logout_redirect_uris, appUpdate.post_logout_red
 assert.equal(updatedApp.access_token_lifetime, 900, 'Hydra stored the access token lifetime');
 assert.equal(updatedApp.refresh_token_lifetime, 86400, 'Hydra stored the refresh token lifetime');
 await call('PUT', appPath, 422, {headers: operator, body: {...appUpdate, access_token_lifetime: 7200}});
+// Hydra stored the lifetimes, not only echoed them, and an update without them restores the defaults.
+const storedApp = (await call('GET', applications, 200, {headers: operator})).items.find((item: any) => item.client_id === confidential.client_id);
+assert.equal(storedApp.access_token_lifetime, 900);
+assert.equal(storedApp.refresh_token_lifetime, 86400);
+const {access_token_lifetime: _a, refresh_token_lifetime: _r, ...withoutLifetimes} = appUpdate;
+await call('PUT', appPath, 200, {headers: operator, body: withoutLifetimes});
+const defaultedApp = (await call('GET', applications, 200, {headers: operator})).items.find((item: any) => item.client_id === confidential.client_id);
+assert.equal(defaultedApp.access_token_lifetime, undefined, 'an omitted access token lifetime was not reset');
+assert.equal(defaultedApp.refresh_token_lifetime, undefined, 'an omitted refresh token lifetime was not reset');
+await call('PUT', appPath, 200, {headers: operator, body: appUpdate});
 assert.ok((await call('GET', applications, 200, {headers: operator})).items.some((item: any) =>
   item.client_id === confidential.client_id && item.post_logout_redirect_uris.includes('https://app.example.test/goodbye')), 'Hydra stored the post-logout URI');
 assert.equal(updatedApp.created_at, confidential.created_at, 'an update keeps the registration time');
