@@ -1075,6 +1075,43 @@ const confidential = await call('POST', applications, 201, {headers: operator,
 assert.ok(confidential.client_secret, 'a confidential application receives its secret once');
 const registeredApps = await call('GET', applications, 200, {headers: operator});
 assert.ok(registeredApps.items.some((item: any) => item.client_id === confidential.client_id && item.client_secret === undefined));
+// Which secret Hydra accepts, asked at its token endpoint with an unusable code: 401 invalid_client for a
+// wrong secret, 400 invalid_grant once the client authenticated.
+const hydraAccepts = async (secret: string) => {
+  const response = await fetch('http://hydra:4444/oauth2/token', {method: 'POST', redirect: 'error', keepalive: false,
+    headers: {'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Basic ${btoa(`${encodeURIComponent(confidential.client_id)}:${encodeURIComponent(secret)}`)}`},
+    body: new URLSearchParams({grant_type: 'authorization_code', code: 'contract-unusable-code', redirect_uri: 'https://app.example.test/callback'})});
+  await response.arrayBuffer();
+  assert.ok(response.status === 400 || response.status === 401, `token endpoint answered ${response.status}`);
+  return response.status === 400;
+};
+assert.ok(await hydraAccepts(confidential.client_secret), 'the registered secret authenticates');
+assert.ok(!(await hydraAccepts('not-the-secret')), 'a wrong secret is refused');
+// An update replaces the registration but keeps the secret; the type cannot change.
+const appPath = `${applications}/${confidential.client_id}`;
+const appUpdate = {name: 'Contract App EU', type: 'confidential', redirect_uris: ['https://app.example.test/callback', 'https://app.example.test/second'], scopes: ['openid', 'profile.read', 'offline_access']};
+await call('PUT', appPath, 401, {headers: importer, body: appUpdate});
+await call('PUT', appPath, 422, {headers: operator, body: {...appUpdate, type: 'public'}});
+await call('PUT', `${applications}/contract-unknown-app`, 404, {headers: operator, body: appUpdate});
+const updatedApp = await call('PUT', appPath, 200, {headers: operator, body: appUpdate});
+assert.equal(updatedApp.name, 'Contract App EU');
+assert.equal(updatedApp.client_secret, undefined);
+assert.deepEqual(updatedApp.redirect_uris, appUpdate.redirect_uris);
+assert.equal(updatedApp.created_at, confidential.created_at, 'an update keeps the registration time');
+assert.ok(await hydraAccepts(confidential.client_secret), 'an update kept the secret');
+// A rotation returns a new secret once; Hydra refuses the old one at once.
+const rotatedApp = await call('POST', `${appPath}/secret`, 200, {headers: operator});
+assert.ok(rotatedApp.client_secret && rotatedApp.client_secret !== confidential.client_secret);
+assert.equal(rotatedApp.name, 'Contract App EU');
+assert.deepEqual(rotatedApp.redirect_uris, appUpdate.redirect_uris, 'a rotation changes only the secret');
+assert.equal(rotatedApp.created_at, confidential.created_at, 'a rotation keeps the registration time');
+assert.ok(await hydraAccepts(rotatedApp.client_secret), 'the rotated secret authenticates');
+assert.ok(!(await hydraAccepts(confidential.client_secret)), 'the old secret stopped working');
+await call('POST', `${applications}/contract-unknown-app/secret`, 404, {headers: operator});
+const publicApp = await call('POST', applications, 201, {headers: operator,
+  body: {name: 'Contract SPA', type: 'public', redirect_uris: ['http://127.0.0.1:5173/callback'], scopes: ['openid']}});
+await call('POST', `${applications}/${publicApp.client_id}/secret`, 409, {headers: operator});
+await call('DELETE', `${applications}/${publicApp.client_id}`, 204, {headers: operator});
 await call('DELETE', `${applications}/${confidential.client_id}`, 204, {headers: operator});
 await call('DELETE', `${applications}/${confidential.client_id}`, 404, {headers: operator});
 

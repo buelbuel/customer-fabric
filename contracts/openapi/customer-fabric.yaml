@@ -2089,15 +2089,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [name, type, redirect_uris, scopes]
-              properties:
-                name: {type: string, minLength: 1, maxLength: 100}
-                type: {type: string, enum: [public, confidential]}
-                redirect_uris: {type: array, minItems: 1, maxItems: 10, items: {type: string, maxLength: 512}}
-                scopes: {type: array, items: {type: string, enum: [openid, offline_access, email, profile.read, profile.write]}}
+            schema: {$ref: '#/components/schemas/ApplicationRequest'}
       responses:
         '201':
           description: The registered application
@@ -2118,6 +2110,39 @@ paths:
   /v1/operator/applications/{client_id}:
     parameters:
       - {name: client_id, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$'}}
+    put:
+      operationId: updateApplication
+      description: >-
+        Replace an application's name, redirect URIs and scopes under the registration policy. The client type never changes
+        (register a new application instead), and the secret is kept and never returned. Settings Customer Fabric does not
+        manage are left unchanged. 409 for a client using an authentication method Customer Fabric does not register. Requires
+        application_admin.
+      security:
+        - operatorBearer: []
+        - operatorCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ApplicationRequest'}
+      responses:
+        '200':
+          description: The updated application, without a secret
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Application'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '405': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '413': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+        '429': {$ref: '#/components/responses/Problem'}
+        '500': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
     delete:
       operationId: deleteApplication
       description: Delete an OAuth application; its clients can no longer start sign-ins or refresh tokens. Requires application_admin.
@@ -2131,6 +2156,37 @@ paths:
         '403': {$ref: '#/components/responses/Problem'}
         '404': {$ref: '#/components/responses/Problem'}
         '405': {$ref: '#/components/responses/Problem'}
+        '429': {$ref: '#/components/responses/Problem'}
+        '500': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /v1/operator/applications/{client_id}/secret:
+    parameters:
+      - {name: client_id, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$'}}
+    post:
+      operationId: rotateApplicationSecret
+      description: >-
+        Replace a confidential application's secret with a new random one, returned once. The old secret stops working at
+        once and nothing else about the application changes; access tokens already issued stay valid until they expire. No
+        request body. 409 for a public application, which uses PKCE and has no secret, or a client using an authentication
+        method Customer Fabric does not register. Requires application_admin.
+      security:
+        - operatorBearer: []
+        - operatorCookie: []
+      responses:
+        '200':
+          description: The application with its new secret
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Application'}
+                  - {required: [client_secret]}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '405': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
         '429': {$ref: '#/components/responses/Problem'}
         '500': {$ref: '#/components/responses/Problem'}
         '503': {$ref: '#/components/responses/Problem'}
@@ -4830,6 +4886,15 @@ components:
               version: {type: integer, minimum: 1}
               fields: {type: array, items: {type: string, enum: [display_name, preferred_language, timezone]}}
               changed_at: {type: string, format: date-time}
+    ApplicationRequest:
+      type: object
+      additionalProperties: false
+      required: [name, type, redirect_uris, scopes]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 100}
+        type: {type: string, enum: [public, confidential]}
+        redirect_uris: {type: array, minItems: 1, maxItems: 10, items: {type: string, maxLength: 512}}
+        scopes: {type: array, items: {type: string, enum: [openid, offline_access, email, profile.read, profile.write]}}
     Application:
       type: object
       additionalProperties: false
@@ -4841,7 +4906,7 @@ components:
         redirect_uris: {type: array, items: {type: string}}
         scopes: {type: array, items: {type: string}}
         created_at: {type: string, format: date-time}
-        client_secret: {type: string, description: Returned once, when a confidential application is registered.}
+        client_secret: {type: string, description: 'Returned once: when a confidential application is registered or its secret is rotated.'}
     SourceEpoch:
       type: object
       additionalProperties: false
