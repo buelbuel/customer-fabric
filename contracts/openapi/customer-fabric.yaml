@@ -1162,7 +1162,8 @@ paths:
       description: >-
         Other active source records that may be the same person as this source record, compared in one read-only snapshot. A
         candidate is a proposal for review: nothing is linked, merged or authorized. Only values of email, phone, given_name,
-        family_name and customer_reference whose access policy grants the matching reader for the owning source take part. Email, phone
+        family_name and customer_reference whose access policy grants both the matching and the operator reader for the owning source
+        take part, since candidates and their signals are shown to operators. Email, phone
         or a reference alone never makes a candidate; a shared identifier with different given names is conflicting. Each candidate
         names the signals that agree and disagree, never their values. Candidates are ordered strong, probable, conflicting and
         limited to 100 (total counts all). The population is not capped: the lookup scans its snapshot for records sharing an email,

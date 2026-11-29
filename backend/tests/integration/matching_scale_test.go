@@ -60,10 +60,10 @@ func bulkSourceRecords(s linkingSuite, offset, n int) {
 func TestMatchCandidatesScalePastFiveThousandRecords(t *testing.T) {
 	s := setupLinking(t)
 	for _, path := range []string{"email", "given_name", "family_name"} {
-		s.govern(path, `{"type":"string"}`, `{"readers":["matching"],"sources":["console","importer"]}`)
+		s.govern(path, `{"type":"string"}`, `{"readers":["matching","operator"],"sources":["console","importer"]}`)
 	}
 	// Phones are granted to matching for console only; references are not granted to matching at all.
-	s.govern("phone", `{"type":"string"}`, `{"readers":["matching"],"sources":["console"]}`)
+	s.govern("phone", `{"type":"string"}`, `{"readers":["matching","operator"],"sources":["console"]}`)
 	s.govern("customer_reference", `{"type":"string"}`, `{"readers":["operator"],"sources":["console","importer"]}`)
 	bulkSourceRecords(s, 0, 6_000)
 
@@ -138,7 +138,7 @@ func TestMatchBenchmark(t *testing.T) {
 	}
 	s := setupLinking(t)
 	for _, path := range []string{"email", "phone", "given_name", "family_name", "customer_reference"} {
-		s.govern(path, `{"type":"string"}`, `{"readers":["matching"],"sources":["console","importer"]}`)
+		s.govern(path, `{"type":"string"}`, `{"readers":["matching","operator"],"sources":["console","importer"]}`)
 	}
 	// The second round's target also matches the first round's target record.
 	bulkSourceRecords(s, 0, 10_000)
@@ -163,7 +163,7 @@ func matchBenchmark(t *testing.T, s linkingSuite, want int) {
 func TestMatchCandidatesThroughPhoneAndReferenceKeys(t *testing.T) {
 	s := setupLinking(t)
 	for _, path := range []string{"email", "phone", "given_name", "family_name", "customer_reference"} {
-		s.govern(path, `{"type":"string"}`, `{"readers":["matching"],"sources":["console","importer"]}`)
+		s.govern(path, `{"type":"string"}`, `{"readers":["matching","operator"],"sources":["console","importer"]}`)
 	}
 	bulkSourceRecords(s, 0, 6_000)
 	ada := s.viewRecord(tokenA, "keys-ada", `{"given_name":"Ada","family_name":"Muster","phone":"+44 1632 960001","customer_reference":"ref-ada"}`)
@@ -204,7 +204,7 @@ func TestMatchCandidatesThroughPhoneAndReferenceKeys(t *testing.T) {
 func TestMatchCandidateListIsBounded(t *testing.T) {
 	s := setupLinking(t)
 	for _, path := range []string{"email", "phone", "given_name", "family_name", "customer_reference"} {
-		s.govern(path, `{"type":"string"}`, `{"readers":["matching"],"sources":["console","importer"]}`)
+		s.govern(path, `{"type":"string"}`, `{"readers":["matching","operator"],"sources":["console","importer"]}`)
 	}
 	bulkSourceRecords(s, 0, 6_000)
 	// Every bulk record now shares one reference and family name with the target.
@@ -228,7 +228,7 @@ func TestMatchCandidateListIsBounded(t *testing.T) {
 func TestMatchCandidatesFollowCommittedStateUnderConcurrentWrites(t *testing.T) {
 	s := setupLinking(t)
 	for _, path := range []string{"email", "given_name", "family_name"} {
-		s.govern(path, `{"type":"string"}`, `{"readers":["matching"],"sources":["console","importer"]}`)
+		s.govern(path, `{"type":"string"}`, `{"readers":["matching","operator"],"sources":["console","importer"]}`)
 	}
 	bulkSourceRecords(s, 0, 6_000)
 	ada := s.viewRecord(tokenB, "race-ada", `{"email":"ada@example.com","family_name":"Muster"}`)

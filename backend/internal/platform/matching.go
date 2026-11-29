@@ -83,7 +83,9 @@ func (s Store) compareRecords(ctx context.Context, profileID, only string) (Matc
 		return result, err
 	}
 	// granted keeps the values matching may use: defined, granted to the matching reader for the
-	// record's source, and owned by that source.
+	// record's source, and owned by that source. Candidates and their agreeing and disagreeing signals
+	// are shown to operators, so each value must also be granted to the operator reader (ADR 0018):
+	// otherwise a signal would reveal a value the operator may not see.
 	granted := func(ctx context.Context, records []matchRecord) ([]matching.Signals, error) {
 		ids := make([]string, len(records))
 		for i, r := range records {
@@ -110,7 +112,8 @@ func (s Store) compareRecords(ctx context.Context, profileID, only string) (Matc
 			for _, path := range matchPaths {
 				policy, governed := governance.Policies[path]
 				_, defined := governance.Definitions[path]
-				if value, ok := attributes[path]; ok && defined && governed && policy.Allows(profiles.ReaderMatching, r.Source) && owned[r.ID][path] == r.Source {
+				if value, ok := attributes[path]; ok && defined && governed && policy.Allows(profiles.ReaderMatching, r.Source) &&
+					policy.Allows(profiles.ReaderOperator, r.Source) && owned[r.ID][path] == r.Source {
 					values[path] = value
 				}
 			}
