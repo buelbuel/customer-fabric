@@ -26,25 +26,50 @@ var clientID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 
 // Application is a registered OAuth client as operators see it.
 type Application struct {
-	ClientID     string    `json:"client_id"`
-	Name         string    `json:"name"`
-	Type         string    `json:"type"`
-	RedirectURIs []string  `json:"redirect_uris"`
-	Scopes       []string  `json:"scopes"`
-	CreatedAt    time.Time `json:"created_at"`
+	ClientID     string   `json:"client_id"`
+	Name         string   `json:"name"`
+	Type         string   `json:"type"`
+	RedirectURIs []string `json:"redirect_uris"`
+	// PostLogoutRedirectURIs are where the application may send a customer after an OIDC logout.
+	PostLogoutRedirectURIs []string  `json:"post_logout_redirect_uris"`
+	Scopes                 []string  `json:"scopes"`
+	CreatedAt              time.Time `json:"created_at"`
 	// ClientSecret is returned once: when a confidential application is registered or its secret rotated.
 	ClientSecret string `json:"client_secret,omitempty"`
 }
 
 type applicationRequest struct {
-	Name         string   `json:"name"`
-	Type         string   `json:"type"`
-	RedirectURIs []string `json:"redirect_uris"`
-	Scopes       []string `json:"scopes"`
+	Name                   string   `json:"name"`
+	Type                   string   `json:"type"`
+	RedirectURIs           []string `json:"redirect_uris"`
+	PostLogoutRedirectURIs []string `json:"post_logout_redirect_uris"`
+	Scopes                 []string `json:"scopes"`
+}
+
+// exactURI accepts an absolute https URI, or http on a loopback address, without credentials or a fragment.
+// Any "#" is refused, even an empty fragment, as Hydra does.
+func exactURI(raw string) bool {
+	u, err := url.Parse(raw)
+	loopback := u != nil && u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || u.Hostname() == "::1")
+	return err == nil && len(raw) <= 512 && !strings.Contains(raw, "#") && u.User == nil && u.Host != "" && (u.Scheme == "https" || loopback)
+}
+
+// sameOrigin reports whether raw shares scheme, host and port with one of the redirect URIs, which Hydra
+// requires of a post-logout redirect URI.
+func sameOrigin(raw string, redirects []string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(redirects, func(r string) bool {
+		v, err := url.Parse(r)
+		return err == nil && v.Scheme == u.Scheme && v.Hostname() == u.Hostname() && v.Port() == u.Port()
+	})
 }
 
 // validate enforces the registration policy: a name, a public (PKCE) or confidential client, at most ten
-// exact redirect URIs that use https or a loopback http address, and known scopes including openid.
+// exact redirect URIs and at most ten exact post-logout redirect URIs that use https or a loopback http
+// address, and known scopes including openid.
 func (req applicationRequest) validate() error {
 	if strings.TrimSpace(req.Name) == "" || len(req.Name) > 100 {
 		return fmt.Errorf("name is required and at most 100 characters")
@@ -56,10 +81,19 @@ func (req applicationRequest) validate() error {
 		return fmt.Errorf("redirect_uris lists between 1 and 10 exact URIs")
 	}
 	for _, raw := range req.RedirectURIs {
-		u, err := url.Parse(raw)
-		loopback := u != nil && u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || u.Hostname() == "::1")
-		if err != nil || len(raw) > 512 || u.Fragment != "" || u.User != nil || u.Host == "" || !(u.Scheme == "https" || loopback) {
+		if !exactURI(raw) {
 			return fmt.Errorf("each redirect URI must be an absolute https URI, or http on a loopback address, without a fragment")
+		}
+	}
+	if len(req.PostLogoutRedirectURIs) > 10 {
+		return fmt.Errorf("post_logout_redirect_uris lists at most 10 exact URIs")
+	}
+	for _, raw := range req.PostLogoutRedirectURIs {
+		if !exactURI(raw) {
+			return fmt.Errorf("each post-logout redirect URI must be an absolute https URI, or http on a loopback address, without a fragment")
+		}
+		if !sameOrigin(raw, req.RedirectURIs) {
+			return fmt.Errorf("each post-logout redirect URI must share scheme, host and port with a redirect URI")
 		}
 	}
 	if !slices.Contains(req.Scopes, "openid") {
@@ -78,6 +112,7 @@ type hydraClient struct {
 	ClientName      string    `json:"client_name"`
 	ClientSecret    string    `json:"client_secret,omitempty"`
 	RedirectURIs    []string  `json:"redirect_uris"`
+	PostLogout      []string  `json:"post_logout_redirect_uris"`
 	GrantTypes      []string  `json:"grant_types"`
 	ResponseTypes   []string  `json:"response_types"`
 	Scope           string    `json:"scope"`
@@ -91,7 +126,11 @@ func applicationFrom(c hydraClient) Application {
 	if c.TokenAuthMethod == "none" {
 		kind = "public"
 	}
-	return Application{ClientID: c.ClientID, Name: c.ClientName, Type: kind, RedirectURIs: c.RedirectURIs,
+	postLogout := c.PostLogout
+	if postLogout == nil {
+		postLogout = []string{}
+	}
+	return Application{ClientID: c.ClientID, Name: c.ClientName, Type: kind, RedirectURIs: c.RedirectURIs, PostLogoutRedirectURIs: postLogout,
 		Scopes: strings.Fields(c.Scope), CreatedAt: c.CreatedAt, ClientSecret: c.ClientSecret}
 }
 
@@ -126,7 +165,11 @@ func (a *API) hydra(r *http.Request, method, path string, body, out any) (int, e
 // client builds the Hydra client a validated request registers: authorization code, plus refresh tokens
 // when offline_access is granted; a public client authenticates with PKCE only.
 func (req applicationRequest) client() hydraClient {
-	c := hydraClient{ClientName: strings.TrimSpace(req.Name), RedirectURIs: req.RedirectURIs, GrantTypes: []string{"authorization_code"},
+	postLogout := req.PostLogoutRedirectURIs
+	if postLogout == nil {
+		postLogout = []string{}
+	}
+	c := hydraClient{ClientName: strings.TrimSpace(req.Name), RedirectURIs: req.RedirectURIs, PostLogout: postLogout, GrantTypes: []string{"authorization_code"},
 		ResponseTypes: []string{"code"}, Scope: strings.Join(req.Scopes, " "), Audience: []string{"customer-fabric-api"}, TokenAuthMethod: "client_secret_basic"}
 	if slices.Contains(req.Scopes, "offline_access") {
 		c.GrantTypes = append(c.GrantTypes, "refresh_token")
@@ -287,6 +330,7 @@ func (a *API) changeApplication(w http.ResponseWriter, r *http.Request, id strin
 		}
 		c := req.client()
 		ops = append(ops, op{"replace", "/client_name", c.ClientName}, op{"replace", "/redirect_uris", c.RedirectURIs},
+			op{"replace", "/post_logout_redirect_uris", c.PostLogout},
 			op{"replace", "/scope", c.Scope}, op{"replace", "/grant_types", c.GrantTypes})
 	}
 	var updated hydraClient

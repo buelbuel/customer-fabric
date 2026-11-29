@@ -189,6 +189,7 @@ def oidc_journey(page):
     callback = "http://127.0.0.1:47321/callback"
     app = native.request(native.API, "POST", "/v1/operator/applications", 201, {
         "name": "Synthetic Shop", "type": "public", "redirect_uris": [callback],
+        "post_logout_redirect_uris": ["http://127.0.0.1:47321/signed-out"],
         "scopes": ["openid", "email", "profile.read", "offline_access"]}, operator, read_json=True)
     native.require("client_secret" not in app, "A public client received a secret")
     captured = []
@@ -258,9 +259,29 @@ def oidc_journey(page):
     native.request(native.API, "GET", "/v1/customer/consent", 401, headers=bearer)
     native.request(native.API, "GET", "/v1/customer/profile/preferences", 401,
                    headers={"Authorization": "Bearer " + tokens["access_token"][:-4] + "AAAA"})
+
+    # RP-initiated logout returns the customer only to a post-logout URI the application registered.
+    def logout(target):
+        state = secrets.token_urlsafe(16)
+        captured.clear()
+        page.goto(origin + "/oauth2/sessions/logout?" + urllib.parse.urlencode(
+            {"id_token_hint": tokens["id_token"], "post_logout_redirect_uri": target, "state": state}))
+        deadline = time.monotonic() + 10
+        while not captured and time.monotonic() < deadline:
+            page.wait_for_timeout(100)
+        return state
+
+    logout("http://127.0.0.1:47321/elsewhere")
+    native.require(not captured and page.url.startswith(origin + "/account/error") and "invalid_request" in page.url,
+                   "An unregistered post-logout URI was not refused by the provider")
+    state = logout("http://127.0.0.1:47321/signed-out")
+    native.require(captured and urlsplit(captured[-1]).path == "/signed-out"
+                   and parse_qs(urlsplit(captured[-1]).query).get("state") == [state],
+                   "Logout did not return to the registered post-logout URI with its state")
     server.shutdown()
     print("PASS: OIDC authorization code + PKCE through Hydra: registration, separate OAuth consent, denial, "
-          "PKCE enforcement, ID token, userinfo, single-use codes and scoped API access with the access token", flush=True)
+          "PKCE enforcement, ID token, userinfo, single-use codes, scoped API access with the access token and "
+          "RP-initiated logout to a registered URI only", flush=True)
     return tokens, claims
 
 

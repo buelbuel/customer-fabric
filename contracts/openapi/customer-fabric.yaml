@@ -4895,16 +4895,25 @@ components:
         name: {type: string, minLength: 1, maxLength: 100}
         type: {type: string, enum: [public, confidential]}
         redirect_uris: {type: array, minItems: 1, maxItems: 10, items: {type: string, maxLength: 512}}
+        post_logout_redirect_uris:
+          type: array
+          maxItems: 10
+          items: {type: string, maxLength: 512}
+          description: >-
+            Exact URIs, under the same rules as redirect_uris, that the application may name as post_logout_redirect_uri when it
+            ends a customer's session (OpenID Connect RP-initiated logout). Each must share scheme, host and port with one of the
+            redirect_uris. Absent means none; an update replaces the list.
         scopes: {type: array, items: {type: string, enum: [openid, offline_access, email, profile.read, profile.write]}}
     Application:
       type: object
       additionalProperties: false
-      required: [client_id, name, type, redirect_uris, scopes, created_at]
+      required: [client_id, name, type, redirect_uris, post_logout_redirect_uris, scopes, created_at]
       properties:
         client_id: {type: string}
         name: {type: string}
         type: {type: string, enum: [public, confidential]}
         redirect_uris: {type: array, items: {type: string}}
+        post_logout_redirect_uris: {type: array, items: {type: string}}
         scopes: {type: array, items: {type: string}}
         created_at: {type: string, format: date-time}
         client_secret: {type: string, description: 'Returned once: when a confidential application is registered or its secret is rotated.'}

@@ -151,22 +151,28 @@ func TestApplicationsUpdateAndRotateSecrets(t *testing.T) {
 		}
 		return w
 	}
-	shop := decode(expect(operatorSession(h, "POST", apps, `{"name":"Synthetic shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid","profile.read"]}`), 201))
+	shop := decode(expect(operatorSession(h, "POST", apps, `{"name":"Synthetic shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"post_logout_redirect_uris":["https://shop.example.test/bye"],"scopes":["openid","profile.read"]}`), 201))
 	spa := decode(expect(operatorSession(h, "POST", apps, `{"name":"Synthetic SPA","type":"public","redirect_uris":["http://127.0.0.1:5173/cb"],"scopes":["openid"]}`), 201))
-	if shop.ClientSecret == "" {
-		t.Fatal("registration returned no secret")
+	if shop.ClientSecret == "" || len(shop.PostLogoutRedirectURIs) != 1 || shop.PostLogoutRedirectURIs[0] != "https://shop.example.test/bye" {
+		t.Fatalf("registration %+v", shop)
+	}
+	if spa.PostLogoutRedirectURIs == nil || len(spa.PostLogoutRedirectURIs) != 0 {
+		t.Fatalf("an application without post-logout URIs must list none: %+v", spa)
 	}
 
 	// The update replaces the registration; offline_access adds refresh tokens. No secret is sent or returned.
 	updated := decode(expect(operatorSession(h, "PUT", apps+"/"+shop.ClientID,
-		`{"name":"Synthetic shop EU","type":"confidential","redirect_uris":["https://shop.example.test/cb","https://shop.example.test/cb2"],"scopes":["openid","profile.read","offline_access"]}`), 200))
+		`{"name":"Synthetic shop EU","type":"confidential","redirect_uris":["https://shop.example.test/cb","https://shop.example.test/cb2"],"post_logout_redirect_uris":["https://shop.example.test/signed-out"],"scopes":["openid","profile.read","offline_access"]}`), 200))
 	if updated.Name != "Synthetic shop EU" || len(updated.RedirectURIs) != 2 || updated.ClientSecret != "" || updated.ClientID != shop.ClientID ||
 		!updated.CreatedAt.Equal(shop.CreatedAt) {
 		t.Fatalf("updated %+v", updated)
 	}
 	client, secret, ops := hydra.state(shop.ClientID)
-	if fields := patched(ops); strings.Join(fields, ",") != "replace /client_name,replace /redirect_uris,replace /scope,replace /grant_types" || secret != shop.ClientSecret {
+	if fields := patched(ops); strings.Join(fields, ",") != "replace /client_name,replace /redirect_uris,replace /post_logout_redirect_uris,replace /scope,replace /grant_types" || secret != shop.ClientSecret {
 		t.Fatalf("an update patched %v, secret kept %v", fields, secret == shop.ClientSecret)
+	}
+	if updated.PostLogoutRedirectURIs[0] != "https://shop.example.test/signed-out" {
+		t.Fatalf("post-logout URIs %v", updated.PostLogoutRedirectURIs)
 	}
 	if grants, _ := json.Marshal(client["grant_types"]); string(grants) != `["authorization_code","refresh_token"]` || client["audience"] == nil {
 		t.Fatalf("updated client %v", client)
@@ -179,6 +185,14 @@ func TestApplicationsUpdateAndRotateSecrets(t *testing.T) {
 		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"public","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid"]}`, 422},
 		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["http://shop.example.test/cb"],"scopes":["openid"]}`, 422},
 		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"]}`, 422},
+		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"post_logout_redirect_uris":["https://shop.example.test/bye#x"],"scopes":["openid"]}`, 422},
+		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb#"],"scopes":["openid"]}`, 422},
+		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"post_logout_redirect_uris":["https://www.example.test/bye"],"scopes":["openid"]}`, 422},
+		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"post_logout_redirect_uris":["https://shop.example.test:8443/bye"],"scopes":["openid"]}`, 422},
+		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["http://127.0.0.1:5173/cb"],"post_logout_redirect_uris":["http://localhost:5173/bye"],"scopes":["openid"]}`, 422},
+		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"post_logout_redirect_uris":["http://shop.example.test/bye"],"scopes":["openid"]}`, 422},
+		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"post_logout_redirect_uris":["https://u:p@shop.example.test/bye"],"scopes":["openid"]}`, 422},
+		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"post_logout_redirect_uris":["https://shop.example.test/1","https://shop.example.test/2","https://shop.example.test/3","https://shop.example.test/4","https://shop.example.test/5","https://shop.example.test/6","https://shop.example.test/7","https://shop.example.test/8","https://shop.example.test/9","https://shop.example.test/10","https://shop.example.test/11"],"scopes":["openid"]}`, 422},
 		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid"],"client_secret":"chosen"}`, 400},
 		{apps + "/unknown-app", `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid"]}`, 404},
 	} {
@@ -186,6 +200,16 @@ func TestApplicationsUpdateAndRotateSecrets(t *testing.T) {
 	}
 	if client, _, _ := hydra.state(shop.ClientID); client["client_name"] != "Synthetic shop EU" {
 		t.Fatalf("a refused update changed the client: %v", client)
+	}
+	// An update that omits post-logout URIs clears them, as it replaces the whole registration.
+	spaUpdate := decode(expect(operatorSession(h, "PUT", apps+"/"+spa.ClientID, `{"name":"Synthetic SPA","type":"public","redirect_uris":["http://127.0.0.1:5173/cb"],"post_logout_redirect_uris":["http://127.0.0.1:5173/bye"],"scopes":["openid"]}`), 200))
+	if len(spaUpdate.PostLogoutRedirectURIs) != 1 {
+		t.Fatalf("post-logout URI not set: %+v", spaUpdate)
+	}
+	spaCleared := decode(expect(operatorSession(h, "PUT", apps+"/"+spa.ClientID, `{"name":"Synthetic SPA","type":"public","redirect_uris":["http://127.0.0.1:5173/cb"],"scopes":["openid"]}`), 200))
+	if _, _, ops := hydra.state(spa.ClientID); spaCleared.PostLogoutRedirectURIs == nil || len(spaCleared.PostLogoutRedirectURIs) != 0 ||
+		!strings.Contains(func() string { b, _ := json.Marshal(ops); return string(b) }(), `"path":"/post_logout_redirect_uris","value":[]`) {
+		t.Fatalf("omitting post-logout URIs did not clear them: %+v %v", spaCleared, ops)
 	}
 
 	// Rotation returns a new secret once; the provider now holds only that one.
