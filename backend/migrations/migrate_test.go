@@ -291,7 +291,8 @@ func TestCollectionMigrationNeverDropsCollectionDefinitions(t *testing.T) {
 	}
 }
 
-// The operator import list is served by its index, not by sorting the whole import history.
+// The operator import list is served by its index, not by sorting the whole import history. The EXPLAIN
+// mirrors the ordering of ListImportReconciliation in queries/imports.sql; keep the two in step.
 func TestImportListUsesRecentIndex(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
