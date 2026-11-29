@@ -344,13 +344,76 @@ func (g *gateway) reject(w http.ResponseWriter, r *http.Request, kind, id, descr
 	finish(w, r, rejected.RedirectTo)
 }
 
-// oauthLogout completes an application-initiated logout of the OAuth session.
+var oauthLogoutPage = template.Must(template.New("logout").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign out of applications?</title></head><body><main>
+<h1>Sign out of applications?</h1>
+<p>A request asks to end your sign-in to applications that use this account. If you did not start it, stay signed in.</p>
+<form action="/account/oauth/logout" method="post">
+<input type="hidden" name="logout_challenge" value="{{.}}">
+<button type="submit" name="decision" value="logout">Sign out</button>
+<button type="submit" name="decision" value="stay">Stay signed in</button>
+</form></main></body></html>`))
+
+// oauthLogout ends the OAuth session. A logout an application initiated with an ID token hint completes
+// at once; any other logout request, which any page can trigger by navigation, asks the customer first
+// (OpenID Connect RP-Initiated Logout), so a third party cannot sign the customer out silently.
 func (g *gateway) oauthLogout(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Referrer-Policy", "strict-origin")
+	if r.Method == http.MethodPost {
+		g.submitOAuthLogout(w, r)
+		return
+	}
 	id := r.URL.Query().Get("logout_challenge")
 	if !validChallenge(id) {
 		http.Error(w, "Invalid logout request.", http.StatusBadRequest)
 		return
 	}
+	var request struct {
+		RPInitiated bool `json:"rp_initiated"`
+	}
+	if status, err := g.adminJSON(r, http.MethodGet, "/admin/oauth2/auth/requests/logout", url.Values{"logout_challenge": {id}}, nil, &request); err != nil || status != http.StatusOK {
+		http.Error(w, "The logout request expired.", http.StatusBadRequest)
+		return
+	}
+	if request.RPInitiated {
+		g.acceptLogout(w, r, id)
+		return
+	}
+	_ = oauthLogoutPage.Execute(w, id)
+}
+
+func (g *gateway) submitOAuthLogout(w http.ResponseWriter, r *http.Request) {
+	if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != "http://"+r.Host {
+		http.Error(w, "Origin rejected.", http.StatusForbidden)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid logout form.", http.StatusBadRequest)
+		return
+	}
+	id := r.PostForm.Get("logout_challenge")
+	if !validChallenge(id) {
+		http.Error(w, "Invalid logout request.", http.StatusBadRequest)
+		return
+	}
+	switch r.PostForm.Get("decision") {
+	case "logout":
+		g.acceptLogout(w, r, id)
+	case "stay":
+		if status, err := g.adminJSON(r, http.MethodPut, "/admin/oauth2/auth/requests/logout/reject", url.Values{"logout_challenge": {id}}, nil, nil); err != nil || (status != http.StatusNoContent && status != http.StatusOK) {
+			http.Error(w, "The logout request expired.", http.StatusBadRequest)
+			return
+		}
+		finish(w, r, "/account")
+	default:
+		http.Error(w, "Invalid logout form.", http.StatusBadRequest)
+	}
+}
+
+// acceptLogout completes the logout and continues where Hydra says.
+func (g *gateway) acceptLogout(w http.ResponseWriter, r *http.Request, id string) {
 	var accepted struct {
 		RedirectTo string `json:"redirect_to"`
 	}
@@ -358,5 +421,5 @@ func (g *gateway) oauthLogout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The logout request expired.", http.StatusBadRequest)
 		return
 	}
-	http.Redirect(w, r, accepted.RedirectTo, http.StatusFound)
+	finish(w, r, accepted.RedirectTo)
 }
