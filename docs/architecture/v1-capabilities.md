@@ -40,7 +40,7 @@ Updated 2026-11-29 from `main` at the merge of [#173](https://github.com/buelbue
 | Explained resolution: rule, conflicts and ranked sources with timestamps; three-source scenario | PR [#174](https://github.com/buelbuel/customer-fabric/pull/174) | `customer360` test | [#76](https://github.com/buelbuel/customer-fabric/issues/76) |
 | Attribute access policies on the operator unified-customer read | Missing (ADR-level decision; the governed anchor view already applies them) | — | [#76](https://github.com/buelbuel/customer-fabric/issues/76) |
 | Disputes and overrides of resolved values; view benchmark at fixture scale | Missing | — | [#76](https://github.com/buelbuel/customer-fabric/issues/76) |
-| Verified enterprise associations between customers and source records | Verified | `linking` test, `make m1-linking-smoke` ([ADR 0005](../adr/0005-customer-profile-linking.md), [ADR 0007](../adr/0007-verified-enterprise-associations.md)) | [#76](https://github.com/buelbuel/customer-fabric/issues/76) |
+| Verified enterprise associations between customers and source records | Verified | `linking` test, `make m1-linking-smoke` ([ADR 0005](../adr/0005-customer-profile-linking.md), [ADR 0007](../adr/0007-verified-enterprise-associations.md)) | PRs [#5](https://github.com/buelbuel/customer-fabric/pull/5)–[#7](https://github.com/buelbuel/customer-fabric/pull/7) |
 | Explainable match candidates and reviews, never merging | Verified | `matching`, `matching_scale` tests | [#41](https://github.com/buelbuel/customer-fabric/issues/41) |
 | Behavioural event collection and anonymous-to-known stitching | Missing | — | [#77](https://github.com/buelbuel/customer-fabric/issues/77), [#78](https://github.com/buelbuel/customer-fabric/issues/78) |
 
