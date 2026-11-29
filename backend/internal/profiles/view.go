@@ -88,16 +88,15 @@ type ViewValue struct {
 }
 
 // ViewRecord describes a contributing record. A record that is not included discloses only its
-// association metadata and status.
+// association metadata and status. Nothing about it depends on values the reader may not see: it has
+// no count of withheld attributes and no version, and updated_at is its latest visible write.
 type ViewRecord struct {
-	AssociationID      string       `json:"association_id"`
-	Source             string       `json:"source"`
-	LinkedAt           time.Time    `json:"linked_at"`
-	Status             RecordStatus `json:"status"`
-	RecordProfileID    string       `json:"record_profile_id,omitempty"`
-	ProfileVersion     int64        `json:"profile_version,omitempty"`
-	UpdatedAt          *time.Time   `json:"updated_at,omitempty"`
-	WithheldAttributes int          `json:"withheld_attributes"`
+	AssociationID   string       `json:"association_id"`
+	Source          string       `json:"source"`
+	LinkedAt        time.Time    `json:"linked_at"`
+	Status          RecordStatus `json:"status"`
+	RecordProfileID string       `json:"record_profile_id,omitempty"`
+	UpdatedAt       *time.Time   `json:"updated_at,omitempty"`
 }
 
 func (r LinkedRecord) status() RecordStatus {
@@ -124,13 +123,15 @@ func BuildCustomerView(anchorID string, reader Reader, records []LinkedRecord, g
 	for _, r := range records {
 		out := ViewRecord{AssociationID: r.AssociationID, Source: r.Source, LinkedAt: r.LinkedAt, Status: r.status()}
 		if out.Status == RecordIncluded {
-			updated := r.UpdatedAt
-			out.RecordProfileID, out.ProfileVersion, out.UpdatedAt = r.RecordProfileID, r.Version, &updated
+			out.RecordProfileID = r.RecordProfileID
 			for path, value := range r.Attributes {
 				evidence, known := r.Evidence[path]
 				if !known || evidence.Owner != r.Source || !governance.discloses(reader, r.Source, path) {
-					out.WithheldAttributes++
 					continue
+				}
+				if out.UpdatedAt == nil || evidence.At.After(*out.UpdatedAt) {
+					at := evidence.At
+					out.UpdatedAt = &at
 				}
 				values[path] = append(values[path], ViewValue{Value: value, Source: r.Source, AssociationID: r.AssociationID,
 					RecordProfileID: r.RecordProfileID, MutationID: evidence.MutationID, WrittenAt: evidence.At,

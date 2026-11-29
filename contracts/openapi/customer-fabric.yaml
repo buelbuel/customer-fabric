@@ -1811,7 +1811,19 @@ paths:
           description: >-
             The unified customer the profile belongs to (ADR 0018), named by its canonical ID; any member ID
             reads it. Its attributes are resolved per attribute under the resolution policies; every record's
-            own values, identifiers and up to 100 recent attribute decisions per record are included.
+            own values, identifiers and up to 100 recent attribute decisions per record are included, but only as
+            far as the attribute access policies let the operator reader see them. The profile_reader role
+            permits the call, never the data. A contribution is visible only if its attribute is defined and its
+            current access policy names both the operator reader and the record's source. The read is
+            reader-scoped (reader is operator): each attribute is resolved over the visible contributions in
+            the canonical ranking. Values are those available to the operator role, resolved from permitted
+            sources, and may differ from the canonical values used elsewhere in Customer Fabric; the read never
+            shows whether they do, and nothing hidden affects any field. Explanations and provenance list visible
+            contributions only; provenance holds the 100 latest decisions on visible attributes. Record
+            updated_at is the latest visible change or the record's creation, record versions are omitted, and
+            the customer's updated_at follows its records. Definitions, policies and data are read in one
+            snapshot. Customer and record IDs, creation times and source identifiers are identity data, not
+            governed by attribute access policies.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/UnifiedCustomer'}
@@ -5242,22 +5254,27 @@ components:
       additionalProperties: false
       description: >-
         One active association. Status included contributes values. Status restricted (restricted profile or non-active record lifecycle), not_source_owned or
-        multiple_identifiers contributes none and carries only its association metadata.
-      required: [association_id, source, linked_at, status, withheld_attributes]
+        multiple_identifiers contributes none and carries only its association metadata. Nothing here depends on values the reader may not see:
+        there is no count of withheld attributes and no version, and updated_at is the record's latest visible write.
+      required: [association_id, source, linked_at, status]
       properties:
         association_id: {$ref: '#/components/schemas/ID'}
         source: {type: string}
         linked_at: {type: string, format: date-time}
         status: {type: string, enum: [included, restricted, not_source_owned, multiple_identifiers]}
         record_profile_id: {$ref: '#/components/schemas/ID'}
-        profile_version: {type: integer, minimum: 1}
-        updated_at: {type: string, format: date-time}
-        withheld_attributes: {type: integer, minimum: 0, description: Attributes of an included record that this view may not disclose.}
+        updated_at: {type: string, format: date-time, description: The record's latest write of a value this view discloses; absent when it discloses none.}
     UnifiedCustomer:
       type: object
       required: [id, aliases, attributes, resolved_from, records, identifiers, provenance, created_at, updated_at]
       properties:
         id: {$ref: '#/components/schemas/ID', description: Canonical ID, the oldest member's}
+        reader:
+          type: string
+          enum: [operator]
+          description: >-
+            Present on a governed read: attributes, explanations, record values and provenance are what this reader may see,
+            resolved over the visible contributions.
         aliases: {type: array, items: {$ref: '#/components/schemas/ID'}, description: The other member IDs; each reads this customer.}
         attributes: {$ref: '#/components/schemas/Attributes', description: Resolved attributes}
         resolved_from:
@@ -5267,20 +5284,21 @@ components:
         resolution:
           type: object
           description: >-
-            How each attribute a member has contributed to or removed was resolved. The first candidate of an attribute with a
-            live value is the resolved value; an attribute whose contributions are all withdrawn has no selected candidate and
-            no resolved value. Operator reads only, and absent when no member has contributed; source credentials never
-            receive it, because it names the resolution policies.
+            How each visible attribute was resolved, over the contributions the operator may see, in the canonical ranking. The
+            first candidate of an attribute with a resolved value is that value; an attribute whose visible contributions are all
+            withdrawn has no selected candidate and no resolved value. conflict compares, and source_priority names, visible contributions and
+            sources only. Operator reads only, and absent when nothing is disclosed; source credentials never receive it,
+            because it names the resolution policies.
           additionalProperties: {$ref: '#/components/schemas/AttributeResolution'}
         records:
           type: array
           items:
             type: object
-            required: [id, version, attributes, created_at, updated_at]
+            required: [id, attributes, created_at, updated_at]
             properties:
               id: {$ref: '#/components/schemas/ID'}
               source: {type: string, description: Absent for a customer's profile anchor}
-              version: {type: integer, minimum: 1}
+              version: {type: integer, minimum: 1, description: Absent on a governed read, where it would count writes the reader may not see.}
               attributes: {$ref: '#/components/schemas/Attributes'}
               created_at: {type: string, format: date-time}
               updated_at: {type: string, format: date-time}

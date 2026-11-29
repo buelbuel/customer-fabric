@@ -87,12 +87,10 @@ func TestGovernedViewDisclosesOnlyWhatPolicyAllows(t *testing.T) {
 			t.Fatalf("a value lost its provenance %+v", v)
 		}
 	}
-	withheld := map[string]int{}
 	for _, r := range view.Records {
-		withheld[r.Source] = r.WithheldAttributes
-	}
-	if withheld["console"] != 2 || withheld["importer"] != 1 {
-		t.Fatalf("withheld %v", withheld)
+		if r.Status != profiles.RecordIncluded || r.UpdatedAt == nil {
+			t.Fatalf("record %+v", r)
+		}
 	}
 
 	// Segmentation reads its own grant, and still never the undefined attribute.

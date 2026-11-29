@@ -46,6 +46,11 @@ func TestCustomer360FromThreeSources(t *testing.T) {
 	}
 	s.h = h
 	salesforce, shopify, erp := tokenA, tokenB, tokenC
+	// This scenario lets the operator see every attribute from every source; the disclosure tests
+	// below narrow it.
+	for _, path := range []string{"display_name", "email", "tier", "order_count", "last_order_at", "billing_city"} {
+		s.disclose(path, "console", "importer", "loyalty")
+	}
 
 	// Records arrive before anyone has configured how to recognise them.
 	sf := s.record(salesforce, `{"set":{"display_name":"Ada Lovelace","email":"ada@example.test","tier":"gold"},

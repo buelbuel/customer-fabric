@@ -268,6 +268,56 @@ func (q *Queries) ListProvenance(ctx context.Context, profileID string) ([]ListP
 	return items, nil
 }
 
+const listProvenanceForPaths = `-- name: ListProvenanceForPaths :many
+SELECT path, source, mutation_id, at, outcome, rule, attribute_revision FROM provenance
+WHERE profile_id = $1 AND path = ANY($2::text[]) ORDER BY sequence DESC LIMIT 100
+`
+
+type ListProvenanceForPathsParams struct {
+	ProfileID string
+	Paths     []string
+}
+
+type ListProvenanceForPathsRow struct {
+	Path              string
+	Source            string
+	MutationID        string
+	At                time.Time
+	Outcome           string
+	Rule              string
+	AttributeRevision pgtype.Int4
+}
+
+// A record's most recent decisions on the given attributes only, so a governed read's window of 100 is
+// never filled by decisions the reader may not see.
+func (q *Queries) ListProvenanceForPaths(ctx context.Context, arg ListProvenanceForPathsParams) ([]ListProvenanceForPathsRow, error) {
+	rows, err := q.db.Query(ctx, listProvenanceForPaths, arg.ProfileID, arg.Paths)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListProvenanceForPathsRow{}
+	for rows.Next() {
+		var i ListProvenanceForPathsRow
+		if err := rows.Scan(
+			&i.Path,
+			&i.Source,
+			&i.MutationID,
+			&i.At,
+			&i.Outcome,
+			&i.Rule,
+			&i.AttributeRevision,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockMutationKey = `-- name: LockMutationKey :exec
 SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 `
