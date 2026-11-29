@@ -10,7 +10,7 @@ import (
 )
 
 // fakeLogoutAdmin answers Hydra's logout request endpoints and records the decisions made.
-func fakeLogoutAdmin(t *testing.T, rpInitiated bool) (*gateway, *[]string) {
+func fakeLogoutAdmin(t *testing.T, rpInitiated bool, signedIn string) (*gateway, *[]string) {
 	t.Helper()
 	var mu sync.Mutex
 	calls := []string{}
@@ -21,9 +21,9 @@ func fakeLogoutAdmin(t *testing.T, rpInitiated bool) (*gateway, *[]string) {
 		switch r.URL.Path {
 		case "/admin/oauth2/auth/requests/logout":
 			if rpInitiated {
-				_, _ = w.Write([]byte(`{"challenge":"c1","rp_initiated":true}`))
+				_, _ = w.Write([]byte(`{"challenge":"c1","rp_initiated":true,"subject":"customer-1"}`))
 			} else {
-				_, _ = w.Write([]byte(`{"challenge":"c1","rp_initiated":false}`))
+				_, _ = w.Write([]byte(`{"challenge":"c1","rp_initiated":false,"subject":"customer-1"}`))
 			}
 		case "/admin/oauth2/auth/requests/logout/accept":
 			_, _ = w.Write([]byte(`{"redirect_to":"http://127.0.0.1:4433/oauth2/sessions/logout?logout_verifier=v1"}`))
@@ -34,12 +34,21 @@ func fakeLogoutAdmin(t *testing.T, rpInitiated bool) (*gateway, *[]string) {
 		}
 	}))
 	t.Cleanup(srv.Close)
+	kratos := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if signedIn == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"active":true,"identity":{"id":"` + signedIn + `"}}`))
+	}))
+	t.Cleanup(kratos.Close)
 	admin, _ := url.Parse(srv.URL)
-	return &gateway{client: srv.Client(), oauth: &oauth{admin: admin}}, &calls
+	k, _ := url.Parse(kratos.URL)
+	return &gateway{client: srv.Client(), kratos: k, oauth: &oauth{admin: admin}}, &calls
 }
 
 func TestRPInitiatedLogoutCompletesAtOnce(t *testing.T) {
-	g, calls := fakeLogoutAdmin(t, true)
+	g, calls := fakeLogoutAdmin(t, true, "customer-1")
 	w := httptest.NewRecorder()
 	g.oauthLogout(w, httptest.NewRequest("GET", "/account/oauth/logout?logout_challenge=c1", nil))
 	if w.Code != http.StatusFound || !strings.Contains(w.Header().Get("Location"), "logout_verifier=v1") {
@@ -52,7 +61,7 @@ func TestRPInitiatedLogoutCompletesAtOnce(t *testing.T) {
 
 // A logout any page could trigger asks the customer, and only a same-origin form decides it.
 func TestOtherLogoutsAskTheCustomer(t *testing.T) {
-	g, calls := fakeLogoutAdmin(t, false)
+	g, calls := fakeLogoutAdmin(t, false, "customer-1")
 	w := httptest.NewRecorder()
 	g.oauthLogout(w, httptest.NewRequest("GET", "/account/oauth/logout?logout_challenge=c1", nil))
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Sign out of applications?") || !strings.Contains(w.Body.String(), `value="c1"`) {
@@ -94,5 +103,28 @@ func TestOtherLogoutsAskTheCustomer(t *testing.T) {
 	want := "GET /admin/oauth2/auth/requests/logout c1,PUT /admin/oauth2/auth/requests/logout/reject c1,PUT /admin/oauth2/auth/requests/logout/accept c1"
 	if strings.Join(*calls, ",") != want {
 		t.Fatalf("calls %v", *calls)
+	}
+}
+
+// An ID token hint for someone else, or without a signed-in customer, does not skip the confirmation.
+func TestRPInitiatedLogoutForAnotherSubjectAsks(t *testing.T) {
+	for _, signedIn := range []string{"customer-2", ""} {
+		g, calls := fakeLogoutAdmin(t, true, signedIn)
+		w := httptest.NewRecorder()
+		g.oauthLogout(w, httptest.NewRequest("GET", "/account/oauth/logout?logout_challenge=c1", nil))
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Sign out of applications?") || len(*calls) != 1 {
+			t.Fatalf("signed in as %q: %d calls %v", signedIn, w.Code, *calls)
+		}
+	}
+}
+
+// A provider failure is reported as such, not as an expired request.
+func TestLogoutProviderFailureIs502(t *testing.T) {
+	admin, _ := url.Parse("http://127.0.0.1:1")
+	g := &gateway{client: http.DefaultClient, oauth: &oauth{admin: admin}}
+	w := httptest.NewRecorder()
+	g.oauthLogout(w, httptest.NewRequest("GET", "/account/oauth/logout?logout_challenge=c1", nil))
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("%d", w.Code)
 	}
 }

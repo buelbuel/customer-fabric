@@ -355,9 +355,10 @@ var oauthLogoutPage = template.Must(template.New("logout").Parse(`<!doctype html
 <button type="submit" name="decision" value="stay">Stay signed in</button>
 </form></main></body></html>`))
 
-// oauthLogout ends the OAuth session. A logout an application initiated with an ID token hint completes
-// at once; any other logout request, which any page can trigger by navigation, asks the customer first
-// (OpenID Connect RP-Initiated Logout), so a third party cannot sign the customer out silently.
+// oauthLogout ends the OAuth session. A logout an application initiated with an ID token hint for the
+// signed-in customer completes at once; any other logout request, which any page can trigger by
+// navigation, including one carrying someone else's ID token, asks the customer first (OpenID Connect
+// RP-Initiated Logout), so a third party cannot sign the customer out silently.
 func (g *gateway) oauthLogout(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "strict-origin")
 	if r.Method == http.MethodPost {
@@ -370,15 +371,18 @@ func (g *gateway) oauthLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		RPInitiated bool `json:"rp_initiated"`
+		RPInitiated bool   `json:"rp_initiated"`
+		Subject     string `json:"subject"`
 	}
-	if status, err := g.adminJSON(r, http.MethodGet, "/admin/oauth2/auth/requests/logout", url.Values{"logout_challenge": {id}}, nil, &request); err != nil || status != http.StatusOK {
-		http.Error(w, "The logout request expired.", http.StatusBadRequest)
+	status, err := g.adminJSON(r, http.MethodGet, "/admin/oauth2/auth/requests/logout", url.Values{"logout_challenge": {id}}, nil, &request)
+	if !logoutAnswer(w, status, err) {
 		return
 	}
 	if request.RPInitiated {
-		g.acceptLogout(w, r, id)
-		return
+		if who, status, err := g.whoami(r); err == nil && status == http.StatusOK && who.ID != "" && who.ID == request.Subject {
+			g.acceptLogout(w, r, id)
+			return
+		}
 	}
 	_ = oauthLogoutPage.Execute(w, id)
 }
@@ -402,8 +406,13 @@ func (g *gateway) submitOAuthLogout(w http.ResponseWriter, r *http.Request) {
 	case "logout":
 		g.acceptLogout(w, r, id)
 	case "stay":
-		if status, err := g.adminJSON(r, http.MethodPut, "/admin/oauth2/auth/requests/logout/reject", url.Values{"logout_challenge": {id}}, nil, nil); err != nil || (status != http.StatusNoContent && status != http.StatusOK) {
+		status, err := g.adminJSON(r, http.MethodPut, "/admin/oauth2/auth/requests/logout/reject", url.Values{"logout_challenge": {id}}, nil, nil)
+		if err == nil && status != http.StatusNoContent && status < 500 {
 			http.Error(w, "The logout request expired.", http.StatusBadRequest)
+			return
+		}
+		if err != nil || status >= 500 {
+			http.Error(w, "The request could not be completed.", http.StatusBadGateway)
 			return
 		}
 		finish(w, r, "/account")
@@ -417,9 +426,23 @@ func (g *gateway) acceptLogout(w http.ResponseWriter, r *http.Request, id string
 	var accepted struct {
 		RedirectTo string `json:"redirect_to"`
 	}
-	if status, err := g.adminJSON(r, http.MethodPut, "/admin/oauth2/auth/requests/logout/accept", url.Values{"logout_challenge": {id}}, nil, &accepted); err != nil || status != http.StatusOK {
-		http.Error(w, "The logout request expired.", http.StatusBadRequest)
+	status, err := g.adminJSON(r, http.MethodPut, "/admin/oauth2/auth/requests/logout/accept", url.Values{"logout_challenge": {id}}, nil, &accepted)
+	if !logoutAnswer(w, status, err) {
 		return
 	}
 	finish(w, r, accepted.RedirectTo)
+}
+
+// logoutAnswer reports a successful provider answer, or writes why not: a provider failure is 502, any
+// other refusal means the logout request expired or was already decided.
+func logoutAnswer(w http.ResponseWriter, status int, err error) bool {
+	switch {
+	case err == nil && status == http.StatusOK:
+		return true
+	case err != nil || status == 0 || status >= 500:
+		http.Error(w, "The request could not be completed.", http.StatusBadGateway)
+	default:
+		http.Error(w, "The logout request expired.", http.StatusBadRequest)
+	}
+	return false
 }
