@@ -2,6 +2,7 @@
 package profiles
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -117,7 +118,9 @@ func (m Mutation) Validate(create bool) error {
 		default:
 			return fmt.Errorf("attributes must be non-null scalars or collections of non-null scalars")
 		}
-		if len(v) > 4096 {
+		// The bound applies to the compact encoding, so whitespace between collection items does not count.
+		var compact bytes.Buffer
+		if json.Compact(&compact, v) != nil || compact.Len() > 4096 {
 			return fmt.Errorf("attribute value exceeds 4096 bytes")
 		}
 		seen[k] = true

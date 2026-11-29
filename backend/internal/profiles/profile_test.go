@@ -2,6 +2,7 @@ package profiles
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -30,6 +31,24 @@ func TestLoneSurrogatesAreRefused(t *testing.T) {
 		m := Mutation{Set: map[string]json.RawMessage{"name": json.RawMessage(raw)}}
 		if (m.Validate(false) != nil) != lone {
 			t.Errorf("%s: lone=%v", raw, lone)
+		}
+	}
+}
+
+// The 4096-byte bound measures the compact encoding: pretty-printed collections are not refused for
+// their whitespace, and a compact value over the bound still is.
+func TestValueBoundIgnoresWhitespace(t *testing.T) {
+	item := `"` + strings.Repeat("a", 1015) + `"`
+	indent := "\n" + strings.Repeat(" ", 8)
+	near := "[" + indent + strings.Repeat(item+","+indent, 3) + item + "\n]"
+	if len(near) <= 4096 {
+		t.Fatalf("fixture must exceed the bound with whitespace: %d", len(near))
+	}
+	over := "[" + strings.Repeat(item+",", 4) + item + "]"
+	for raw, ok := range map[string]bool{near: true, over: false} {
+		m := Mutation{Set: map[string]json.RawMessage{"tags": json.RawMessage(raw)}}
+		if (m.Validate(false) == nil) != ok {
+			t.Errorf("%d bytes: accepted=%v", len(raw), !ok)
 		}
 	}
 }
