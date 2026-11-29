@@ -53,11 +53,14 @@ type Customer struct {
 	Aliases      []string                   `json:"aliases"`
 	Attributes   map[string]json.RawMessage `json:"attributes"`
 	ResolvedFrom map[string]string          `json:"resolved_from"`
-	Records      []SourceRecord             `json:"records"`
-	Identifiers  []Identifier               `json:"identifiers"`
-	Provenance   []Decision                 `json:"provenance"`
-	CreatedAt    time.Time                  `json:"created_at"`
-	UpdatedAt    time.Time                  `json:"updated_at"`
+	// Resolution explains every attribute a member has contributed to, withdrawn ones included. Operator
+	// reads only; it is omitted where the reader may not see resolution policies.
+	Resolution  map[string]Resolution `json:"resolution,omitempty"`
+	Records     []SourceRecord        `json:"records"`
+	Identifiers []Identifier          `json:"identifiers"`
+	Provenance  []Decision            `json:"provenance"`
+	CreatedAt   time.Time             `json:"created_at"`
+	UpdatedAt   time.Time             `json:"updated_at"`
 }
 
 // SourceRecord is one source profile within a unified customer, with its own values.
