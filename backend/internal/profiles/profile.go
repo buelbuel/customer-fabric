@@ -49,7 +49,10 @@ type Decision struct {
 // from them. ResolvedFrom names the record each resolved attribute comes from; every other record's
 // value stays visible in Records.
 type Customer struct {
-	ID           string                     `json:"id"`
+	ID string `json:"id"`
+	// Reader names the reader a governed read was disclosed to; its attributes are resolved over the
+	// contributions that reader may see (Disclose). Absent on an ungoverned read.
+	Reader       Reader                     `json:"reader,omitempty"`
 	Aliases      []string                   `json:"aliases"`
 	Attributes   map[string]json.RawMessage `json:"attributes"`
 	ResolvedFrom map[string]string          `json:"resolved_from"`
@@ -65,9 +68,10 @@ type Customer struct {
 
 // SourceRecord is one source profile within a unified customer, with its own values.
 type SourceRecord struct {
-	ID         string                     `json:"id"`
-	Source     string                     `json:"source,omitempty"`
-	Version    int64                      `json:"version"`
+	ID     string `json:"id"`
+	Source string `json:"source,omitempty"`
+	// Version is omitted from governed reads, where it would count writes the reader may not see.
+	Version    int64                      `json:"version,omitempty"`
 	Attributes map[string]json.RawMessage `json:"attributes"`
 	CreatedAt  time.Time                  `json:"created_at"`
 	UpdatedAt  time.Time                  `json:"updated_at"`

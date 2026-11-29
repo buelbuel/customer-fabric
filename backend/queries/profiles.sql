@@ -52,6 +52,12 @@ SELECT source, namespace, value FROM external_identifiers WHERE profile_id=$1 OR
 -- name: ListProvenance :many
 SELECT path, source, mutation_id, at, outcome, rule, attribute_revision FROM provenance WHERE profile_id=$1 ORDER BY sequence DESC LIMIT 100;
 
+-- name: ListProvenanceForPaths :many
+-- A record's most recent decisions on the given attributes only, so a governed read's window of 100 is
+-- never filled by decisions the reader may not see.
+SELECT path, source, mutation_id, at, outcome, rule, attribute_revision FROM provenance
+WHERE profile_id = sqlc.arg(profile_id) AND path = ANY(sqlc.arg(paths)::text[]) ORDER BY sequence DESC LIMIT 100;
+
 -- name: ListCustomers :many
 -- Unified customers by canonical ID, with how many profiles each unites (ADR 0018).
 SELECT p.id, (1 + (SELECT count(*) FROM profile_aliases a WHERE a.canonical_id = p.id))::bigint AS records

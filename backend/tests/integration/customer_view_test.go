@@ -152,15 +152,13 @@ func TestCustomerViewDisclosesVerifiedRecordsWithoutMerging(t *testing.T) {
 			t.Fatalf("value provenance does not match the write: %+v", value)
 		}
 	}
-	withheld := 0
 	for _, record := range view.Records {
-		if record.Status != profiles.RecordIncluded || record.ProfileVersion != 1 || record.UpdatedAt == nil {
+		if record.Status != profiles.RecordIncluded || record.UpdatedAt == nil {
 			t.Fatalf("unexpected record %+v", record)
 		}
-		withheld += record.WithheldAttributes
 	}
-	if len(view.Records) != 2 || withheld != 1 {
-		t.Fatalf("records %+v withheld %d", view.Records, withheld)
+	if len(view.Records) != 2 || strings.Contains(res.Body.String(), "withheld") || strings.Contains(res.Body.String(), "profile_version") {
+		t.Fatalf("records %+v", view.Records)
 	}
 
 	if s.customer("GET", "/v1/customer/profile", "", linkCustomerA).Body.String() != before {
@@ -306,7 +304,7 @@ func TestCustomerViewWithholdsUnattributableAttributes(t *testing.T) {
 	if err := json.Unmarshal(res.Body.Bytes(), &view); err != nil {
 		t.Fatal(err)
 	}
-	if viewPaths(view) != "display_name" || view.Records[0].WithheldAttributes != 2 || view.Records[0].ProfileVersion != 2 {
+	if viewPaths(view) != "display_name" || strings.Contains(res.Body.String(), "withheld") || strings.Contains(res.Body.String(), "profile_version") {
 		t.Fatalf("unexpected disclosure %s", res.Body.String())
 	}
 	for _, leaked := range []string{"gold", "basic", "active"} {
@@ -324,4 +322,22 @@ func TestCustomerViewRefusesRatherThanTruncates(t *testing.T) {
 		s.viewLink(linkIssuerA, linkCustomerA, value)
 	}
 	s.expect(s.request("GET", viewPath(s.anchor(linkCustomerA)), "", "", viewOperator, ""), 409)
+}
+
+// A write the operator may not see leaves the governed view byte-for-byte unchanged: no withheld count,
+// version or write time reveals it (ADR 0018).
+func TestCustomerViewIgnoresWithheldWrites(t *testing.T) {
+	s := setupView(t)
+	record := s.viewRecord(tokenA, "view-hidden-writes", `{"display_name":"Synthetic","risk_score":"low"}`)
+	s.viewLink(linkIssuerA, linkCustomerA, "view-hidden-writes")
+	before := s.rawView(linkCustomerA)
+	s.expect(before, 200)
+	s.expect(s.request("PATCH", "/v1/profiles/"+record, `{"set":{"risk_score":"high","nickname":"S"}}`, platform.UUID(), tokenA, `"1"`), 200)
+	after := s.rawView(linkCustomerA)
+	if after.Body.String() != before.Body.String() {
+		t.Fatalf("a withheld write changed the view:\n%s\n%s", before.Body.String(), after.Body.String())
+	}
+	if !strings.Contains(before.Body.String(), `"Synthetic"`) {
+		t.Fatalf("the visible value is missing: %s", before.Body.String())
+	}
 }

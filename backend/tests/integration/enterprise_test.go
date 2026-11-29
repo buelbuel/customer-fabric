@@ -89,6 +89,9 @@ func TestEnterpriseFixtureScenarios(t *testing.T) {
 	}
 	request("PATCH", path, shopBody, "enterprise-link-00000", tokenB, `"1"`, 403)
 	trustKey(t, h, viewOperator, "customer_number", "salesforce", "shopify")
+	// The operator read discloses only governed attributes.
+	request("POST", "/v1/operator/attributes/display_name", []byte(`{"type":"string"}`), "", viewOperator, "", 201)
+	request("POST", "/v1/operator/attributes/display_name/access", []byte(`{"readers":["operator"],"sources":["salesforce","shopify"]}`), "", viewOperator, "", 201)
 	first := request("POST", "/v1/profiles", shopBody, "enterprise-shop-00001", tokenB, "", 201)
 	again := request("POST", "/v1/profiles", shopBody, "enterprise-shop-00001", tokenB, "", 201)
 	var shopReceipt, againReceipt profiles.Receipt
