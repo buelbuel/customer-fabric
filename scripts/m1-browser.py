@@ -271,6 +271,17 @@ def oidc_journey(page):
             page.wait_for_timeout(100)
         return state
 
+    # A logout without an ID token hint, which any page could trigger, asks the customer first; staying
+    # signed in keeps the session the application's own logout ends below.
+    for _ in range(2):
+        # The second round proves staying kept the session: without one, the provider would not ask again.
+        page.goto(origin + "/oauth2/sessions/logout")
+        page.get_by_role("heading", name="Sign out of applications?").wait_for()
+        page.get_by_role("button", name="Stay signed in").click()
+        # The form's response continues to /account by a meta refresh; wait for that page itself.
+        page.wait_for_url(lambda url: urlsplit(url).path == "/account", timeout=20000)
+        page.wait_for_load_state()
+
     logout("http://127.0.0.1:47321/elsewhere")
     native.require(not captured and page.url.startswith(origin + "/account/error") and "invalid_request" in page.url,
                    "An unregistered post-logout URI was not refused by the provider")
@@ -281,7 +292,7 @@ def oidc_journey(page):
     server.shutdown()
     print("PASS: OIDC authorization code + PKCE through Hydra: registration, separate OAuth consent, denial, "
           "PKCE enforcement, ID token, userinfo, single-use codes, scoped API access with the access token and "
-          "RP-initiated logout to a registered URI only", flush=True)
+          "RP-initiated logout to a registered URI only, and confirmation of other logouts", flush=True)
     return tokens, claims
 
 

@@ -17,6 +17,7 @@ Customer applications sign customers in through **Ory Hydra** (OAuth 2.0 / OpenI
 
 - The login bridge accepts any live, verified Kratos session. It does not yet honour `prompt=login` or `max_age` by forcing re-authentication; applications that need step-up must not rely on them yet.
 - The API verifies access tokens locally, so a token stays valid until it expires (Hydra's default is one hour) even after the customer logs out of Kratos or revokes the application. Introspection-based revocation is a production decision (#74).
+- **Logout.** An application-initiated logout with an ID token hint for the signed-in customer completes at once and may return to a registered post-logout redirect URI; any other logout request asks the customer to confirm, so a third-party page cannot end the session silently. Logout ends Hydra's session only: the customer's Kratos session stays, so the next authorization signs them in again without a prompt. Whether application logout should also end the Kratos session is open ([#180](https://github.com/buelbuel/customer-fabric/issues/180)).
 - Only `/v1/customer/profile/preferences` accepts access tokens today (`profile.read`, `profile.write`); every other customer resource still needs the customer's own session.
 
 ## License verification (2026-11-10)
