@@ -5084,7 +5084,7 @@ components:
         withheld_attributes: {type: integer, minimum: 0, description: Attributes of an included record that this view may not disclose.}
     UnifiedCustomer:
       type: object
-      required: [id, aliases, attributes, resolved_from, resolution, records, identifiers, provenance, created_at, updated_at]
+      required: [id, aliases, attributes, resolved_from, records, identifiers, provenance, created_at, updated_at]
       properties:
         id: {$ref: '#/components/schemas/ID', description: Canonical ID, the oldest member's}
         aliases: {type: array, items: {$ref: '#/components/schemas/ID'}, description: The other member IDs; each reads this customer.}
@@ -5096,9 +5096,10 @@ components:
         resolution:
           type: object
           description: >-
-            How each attribute a member has contributed to was resolved, withdrawn ones included. The first candidate of an
-            attribute with a live value is the resolved value; an attribute whose contributions are all withdrawn has no
-            selected candidate and no resolved value.
+            How each attribute a member has contributed to or removed was resolved. The first candidate of an attribute with a
+            live value is the resolved value; an attribute whose contributions are all withdrawn has no selected candidate and
+            no resolved value. Operator reads only, and absent when no member has contributed; source credentials never
+            receive it, because it names the resolution policies.
           additionalProperties: {$ref: '#/components/schemas/AttributeResolution'}
         records:
           type: array
@@ -5168,8 +5169,8 @@ components:
               value: {type: [string, number, boolean], description: Absent for a withdrawal.}
               selected: {type: boolean}
               withdrawn: {type: boolean}
-              contributed_at: {type: string, format: date-time, description: 'When the record began holding a value for this attribute without a withdrawal since; later changes of the value keep it.'}
-              updated_at: {type: string, format: date-time, description: When the record last wrote this attribute.}
+              contributed_at: {type: string, format: date-time, description: 'For a live value, when the record began holding a value for this attribute without a withdrawal since; later changes keep it. For a withdrawal, when the withdrawn value began, or the removal time if the record never held one.'}
+              updated_at: {type: string, format: date-time, description: 'When the record last wrote this attribute: its last change, or for a withdrawal the removal.'}
     Problem:
       type: object
       required: [type, title, status, detail]

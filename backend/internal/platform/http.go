@@ -400,7 +400,7 @@ func (a *API) route(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, problem(403, "Forbidden", "Integration credentials cannot read profiles."))
 			return
 		}
-		a.serveProfileRead(w, r, id, collection)
+		a.serveProfileRead(w, r, id, collection, false)
 		return
 	}
 	if (collection && r.Method != http.MethodPost) || (!collection && r.Method != http.MethodPatch) {

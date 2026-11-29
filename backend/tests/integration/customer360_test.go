@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/customer-fabric/customer-fabric/backend/internal/platform"
@@ -94,6 +95,11 @@ func TestCustomer360FromThreeSources(t *testing.T) {
 		if !ok || !r.Candidates[0].Selected || string(r.Candidates[0].Value) != string(value) || r.Candidates[0].Record != c.ResolvedFrom[path] {
 			t.Fatalf("%s explained as %+v, resolved %s", path, r, value)
 		}
+	}
+
+	// A source credential's development read never carries the explanation, which names the policies.
+	if w := s.request("GET", "/v1/profiles/"+sf, "", "", salesforce, ""); w.Code != 200 || strings.Contains(w.Body.String(), `"resolution"`) {
+		t.Fatalf("source read: %d %s", w.Code, w.Body.String())
 	}
 
 	// The ERP is the system of record for tier: a source priority policy says so.
