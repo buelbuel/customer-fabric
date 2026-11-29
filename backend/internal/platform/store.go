@@ -232,7 +232,7 @@ func applyMutation(ctx context.Context, q *db.Queries, source, key, hash, id str
 // resolved per attribute from the members' live values under the configured policies.
 func (s Store) Get(ctx context.Context, id string) (profiles.Customer, error) {
 	c := profiles.Customer{Aliases: []string{}, Attributes: map[string]json.RawMessage{}, ResolvedFrom: map[string]string{},
-		Records: []profiles.SourceRecord{}, Identifiers: []profiles.Identifier{}, Provenance: []profiles.Decision{}}
+		Resolution: map[string]profiles.Resolution{}, Records: []profiles.SourceRecord{}, Identifiers: []profiles.Identifier{}, Provenance: []profiles.Decision{}}
 	// A consistent snapshot keeps the members, their values, identifiers and history aligned.
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -314,6 +314,7 @@ func (s Store) Get(ctx context.Context, id string) (profiles.Customer, error) {
 		if chosen, ok := profiles.Resolve(policies[path], candidates); ok {
 			c.Attributes[path], c.ResolvedFrom[path] = chosen.Value, chosen.Record
 		}
+		c.Resolution[path] = profiles.Explain(policies[path], candidates)
 	}
 	return c, tx.Commit(ctx)
 }
