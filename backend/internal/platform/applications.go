@@ -31,9 +31,12 @@ type Application struct {
 	Type         string   `json:"type"`
 	RedirectURIs []string `json:"redirect_uris"`
 	// PostLogoutRedirectURIs are where the application may send a customer after an OIDC logout.
-	PostLogoutRedirectURIs []string  `json:"post_logout_redirect_uris"`
-	Scopes                 []string  `json:"scopes"`
-	CreatedAt              time.Time `json:"created_at"`
+	PostLogoutRedirectURIs []string `json:"post_logout_redirect_uris"`
+	Scopes                 []string `json:"scopes"`
+	// AccessTokenLifetime and RefreshTokenLifetime are seconds; absent means the provider's default.
+	AccessTokenLifetime  *int      `json:"access_token_lifetime,omitempty"`
+	RefreshTokenLifetime *int      `json:"refresh_token_lifetime,omitempty"`
+	CreatedAt            time.Time `json:"created_at"`
 	// ClientSecret is returned once: when a confidential application is registered or its secret rotated.
 	ClientSecret string `json:"client_secret,omitempty"`
 }
@@ -44,7 +47,19 @@ type applicationRequest struct {
 	RedirectURIs           []string `json:"redirect_uris"`
 	PostLogoutRedirectURIs []string `json:"post_logout_redirect_uris"`
 	Scopes                 []string `json:"scopes"`
+	AccessTokenLifetime    *int     `json:"access_token_lifetime"`
+	RefreshTokenLifetime   *int     `json:"refresh_token_lifetime"`
 }
+
+// Token lifetime bounds, in seconds. Access tokens are verified locally and cannot be revoked before they
+// expire (ADR 0012), so an application may shorten them but never exceed the provider's hour; refresh
+// tokens never exceed the provider's 30 days either.
+const (
+	minAccessTokenLifetime  = 5 * 60
+	maxAccessTokenLifetime  = 60 * 60
+	minRefreshTokenLifetime = 60 * 60
+	maxRefreshTokenLifetime = 30 * 24 * 60 * 60
+)
 
 // exactURI accepts an absolute https URI, or http on a loopback address, without credentials or a fragment.
 // Any "#" is refused, even an empty fragment, as Hydra does.
@@ -99,6 +114,17 @@ func (req applicationRequest) validate() error {
 	if !slices.Contains(req.Scopes, "openid") {
 		return fmt.Errorf("scopes must include openid")
 	}
+	if l := req.AccessTokenLifetime; l != nil && (*l < minAccessTokenLifetime || *l > maxAccessTokenLifetime) {
+		return fmt.Errorf("access_token_lifetime is between %d and %d seconds", minAccessTokenLifetime, maxAccessTokenLifetime)
+	}
+	if l := req.RefreshTokenLifetime; l != nil {
+		if !slices.Contains(req.Scopes, "offline_access") {
+			return fmt.Errorf("refresh_token_lifetime needs the offline_access scope")
+		}
+		if *l < minRefreshTokenLifetime || *l > maxRefreshTokenLifetime {
+			return fmt.Errorf("refresh_token_lifetime is between %d and %d seconds", minRefreshTokenLifetime, maxRefreshTokenLifetime)
+		}
+	}
 	for _, s := range req.Scopes {
 		if !slices.Contains(applicationScopes, s) {
 			return fmt.Errorf("scopes are limited to %s", strings.Join(applicationScopes, ", "))
@@ -119,6 +145,34 @@ type hydraClient struct {
 	Audience        []string  `json:"audience"`
 	TokenAuthMethod string    `json:"token_endpoint_auth_method"`
 	CreatedAt       time.Time `json:"created_at,omitempty"`
+	// Per-client lifespans, as Go duration strings. Each Customer Fabric lifetime sets the authorization
+	// code grant's and the refresh grant's lifespan alike.
+	CodeAccess     *string `json:"authorization_code_grant_access_token_lifespan,omitempty"`
+	RefreshAccess  *string `json:"refresh_token_grant_access_token_lifespan,omitempty"`
+	CodeRefresh    *string `json:"authorization_code_grant_refresh_token_lifespan,omitempty"`
+	RefreshRefresh *string `json:"refresh_token_grant_refresh_token_lifespan,omitempty"`
+}
+
+// lifespan renders seconds as a provider duration; nil stays nil, meaning the default.
+func lifespan(seconds *int) *string {
+	if seconds == nil {
+		return nil
+	}
+	d := (time.Duration(*seconds) * time.Second).String()
+	return &d
+}
+
+// lifetime reads a provider duration back as seconds; nil or unreadable means the default.
+func lifetime(d *string) *int {
+	if d == nil {
+		return nil
+	}
+	parsed, err := time.ParseDuration(*d)
+	if err != nil || parsed <= 0 {
+		return nil
+	}
+	s := int(parsed / time.Second)
+	return &s
 }
 
 func applicationFrom(c hydraClient) Application {
@@ -131,7 +185,8 @@ func applicationFrom(c hydraClient) Application {
 		postLogout = []string{}
 	}
 	return Application{ClientID: c.ClientID, Name: c.ClientName, Type: kind, RedirectURIs: c.RedirectURIs, PostLogoutRedirectURIs: postLogout,
-		Scopes: strings.Fields(c.Scope), CreatedAt: c.CreatedAt, ClientSecret: c.ClientSecret}
+		Scopes: strings.Fields(c.Scope), CreatedAt: c.CreatedAt, ClientSecret: c.ClientSecret,
+		AccessTokenLifetime: lifetime(c.CodeAccess), RefreshTokenLifetime: lifetime(c.CodeRefresh)}
 }
 
 // hydra calls Hydra's admin API.
@@ -177,6 +232,8 @@ func (req applicationRequest) client() hydraClient {
 	if req.Type == "public" {
 		c.TokenAuthMethod = "none"
 	}
+	c.CodeAccess, c.RefreshAccess = lifespan(req.AccessTokenLifetime), lifespan(req.AccessTokenLifetime)
+	c.CodeRefresh, c.RefreshRefresh = lifespan(req.RefreshTokenLifetime), lifespan(req.RefreshTokenLifetime)
 	return c
 }
 
@@ -331,7 +388,12 @@ func (a *API) changeApplication(w http.ResponseWriter, r *http.Request, id strin
 		c := req.client()
 		ops = append(ops, op{"replace", "/client_name", c.ClientName}, op{"replace", "/redirect_uris", c.RedirectURIs},
 			op{"replace", "/post_logout_redirect_uris", c.PostLogout},
-			op{"replace", "/scope", c.Scope}, op{"replace", "/grant_types", c.GrantTypes})
+			op{"replace", "/scope", c.Scope}, op{"replace", "/grant_types", c.GrantTypes},
+			// A lifetime the update omits returns to the provider's default.
+			op{"replace", "/authorization_code_grant_access_token_lifespan", c.CodeAccess},
+			op{"replace", "/refresh_token_grant_access_token_lifespan", c.RefreshAccess},
+			op{"replace", "/authorization_code_grant_refresh_token_lifespan", c.CodeRefresh},
+			op{"replace", "/refresh_token_grant_refresh_token_lifespan", c.RefreshRefresh})
 	}
 	var updated hydraClient
 	status, err = a.hydra(r, http.MethodPatch, path, ops, &updated)

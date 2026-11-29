@@ -189,8 +189,9 @@ def oidc_journey(page):
     callback = "http://127.0.0.1:47321/callback"
     app = native.request(native.API, "POST", "/v1/operator/applications", 201, {
         "name": "Synthetic Shop", "type": "public", "redirect_uris": [callback],
-        "post_logout_redirect_uris": ["http://127.0.0.1:47321/signed-out"],
+        "post_logout_redirect_uris": ["http://127.0.0.1:47321/signed-out"], "access_token_lifetime": 600,
         "scopes": ["openid", "email", "profile.read", "offline_access"]}, operator, read_json=True)
+    native.require(app.get("access_token_lifetime") == 600, "The application's access token lifetime was not stored")
     native.require("client_secret" not in app, "A public client received a secret")
     captured = []
 
@@ -241,6 +242,9 @@ def oidc_journey(page):
     status, tokens = token_request(origin, {**exchange, "code_verifier": verifier})
     native.require(status == 200 and tokens.get("token_type", "").lower() == "bearer", f"Token exchange failed: {tokens.get('error')}")
     claims = json.loads(base64.urlsafe_b64decode(tokens["id_token"].split(".")[1] + "=="))
+    access = json.loads(base64.urlsafe_b64decode(tokens["access_token"].split(".")[1] + "=="))
+    # The provider rounds iat and exp separately, so allow a second either way.
+    native.require(abs(access["exp"] - access["iat"] - 600) <= 1, "The access token did not use the application's lifetime")
     audience = claims["aud"] if isinstance(claims["aud"], list) else [claims["aud"]]
     native.require(claims["iss"] == origin and app["client_id"] in audience and claims["nonce"] == nonce
                    and claims.get("email_verified") is True, "The ID token's claims are wrong")

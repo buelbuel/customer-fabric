@@ -4910,6 +4910,23 @@ components:
             ends a customer's session (OpenID Connect RP-initiated logout). Each must share scheme, host and port with one of the
             redirect_uris. Absent means none; an update replaces the list.
         scopes: {type: array, items: {type: string, enum: [openid, offline_access, email, profile.read, profile.write]}}
+        access_token_lifetime:
+          type: integer
+          minimum: 300
+          maximum: 3600
+          description: >-
+            Seconds an access token issued to this application stays valid, from the authorization code or a refresh. Access
+            tokens are verified locally and cannot be revoked early, so applications may shorten them below the provider's hour.
+            Absent means the provider's default; an update that omits it restores the default. A change applies to tokens issued
+            afterwards; tokens already issued keep their expiry.
+        refresh_token_lifetime:
+          type: integer
+          minimum: 3600
+          maximum: 2592000
+          description: >-
+            Seconds a refresh token stays valid from its issue or last refresh; each refresh issues a new one, so an application
+            that keeps refreshing keeps its access. Needs the offline_access scope. Absent means the provider's default of 30
+            days; an update that omits it restores the default. A change applies to tokens issued afterwards.
     Application:
       type: object
       additionalProperties: false
@@ -4921,6 +4938,8 @@ components:
         redirect_uris: {type: array, items: {type: string}}
         post_logout_redirect_uris: {type: array, items: {type: string}}
         scopes: {type: array, items: {type: string}}
+        access_token_lifetime: {type: integer, minimum: 1, description: Seconds; absent when the provider's default applies.}
+        refresh_token_lifetime: {type: integer, minimum: 1, description: Seconds; absent when the provider's default applies.}
         created_at: {type: string, format: date-time}
         client_secret: {type: string, description: 'Returned once: when a confidential application is registered or its secret is rotated.'}
     SourceEpoch:

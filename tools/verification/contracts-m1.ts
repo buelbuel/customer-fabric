@@ -1092,7 +1092,8 @@ assert.ok(!(await hydraAccepts('not-the-secret')), 'a wrong secret is refused');
 // An update replaces the registration but keeps the secret; the type cannot change.
 const appPath = `${applications}/${confidential.client_id}`;
 const appUpdate = {name: 'Contract App EU', type: 'confidential', redirect_uris: ['https://app.example.test/callback', 'https://app.example.test/second'],
-  post_logout_redirect_uris: ['https://app.example.test/goodbye'], scopes: ['openid', 'profile.read', 'offline_access']};
+  post_logout_redirect_uris: ['https://app.example.test/goodbye'], scopes: ['openid', 'profile.read', 'offline_access'],
+  access_token_lifetime: 900, refresh_token_lifetime: 86400};
 await call('PUT', appPath, 401, {headers: importer, body: appUpdate});
 await call('PUT', appPath, 422, {headers: operator, body: {...appUpdate, type: 'public'}});
 await call('PUT', appPath, 422, {headers: operator, body: {...appUpdate, post_logout_redirect_uris: ['https://other.example.test/bye']}});
@@ -1102,6 +1103,19 @@ assert.equal(updatedApp.name, 'Contract App EU');
 assert.equal(updatedApp.client_secret, undefined);
 assert.deepEqual(updatedApp.redirect_uris, appUpdate.redirect_uris);
 assert.deepEqual(updatedApp.post_logout_redirect_uris, appUpdate.post_logout_redirect_uris);
+assert.equal(updatedApp.access_token_lifetime, 900, 'Hydra stored the access token lifetime');
+assert.equal(updatedApp.refresh_token_lifetime, 86400, 'Hydra stored the refresh token lifetime');
+await call('PUT', appPath, 422, {headers: operator, body: {...appUpdate, access_token_lifetime: 7200}});
+// Hydra stored the lifetimes, not only echoed them, and an update without them restores the defaults.
+const storedApp = (await call('GET', applications, 200, {headers: operator})).items.find((item: any) => item.client_id === confidential.client_id);
+assert.equal(storedApp.access_token_lifetime, 900);
+assert.equal(storedApp.refresh_token_lifetime, 86400);
+const {access_token_lifetime: _a, refresh_token_lifetime: _r, ...withoutLifetimes} = appUpdate;
+await call('PUT', appPath, 200, {headers: operator, body: withoutLifetimes});
+const defaultedApp = (await call('GET', applications, 200, {headers: operator})).items.find((item: any) => item.client_id === confidential.client_id);
+assert.equal(defaultedApp.access_token_lifetime, undefined, 'an omitted access token lifetime was not reset');
+assert.equal(defaultedApp.refresh_token_lifetime, undefined, 'an omitted refresh token lifetime was not reset');
+await call('PUT', appPath, 200, {headers: operator, body: appUpdate});
 assert.ok((await call('GET', applications, 200, {headers: operator})).items.some((item: any) =>
   item.client_id === confidential.client_id && item.post_logout_redirect_uris.includes('https://app.example.test/goodbye')), 'Hydra stored the post-logout URI');
 assert.equal(updatedApp.created_at, confidential.created_at, 'an update keeps the registration time');
