@@ -1068,6 +1068,7 @@ const appUpdate = {name: 'Contract App EU', type: 'confidential', redirect_uris:
   post_logout_redirect_uris: ['https://app.example.test/goodbye'], scopes: ['openid', 'profile.read', 'offline_access']};
 await call('PUT', appPath, 401, {headers: importer, body: appUpdate});
 await call('PUT', appPath, 422, {headers: operator, body: {...appUpdate, type: 'public'}});
+await call('PUT', appPath, 422, {headers: operator, body: {...appUpdate, post_logout_redirect_uris: ['https://other.example.test/bye']}});
 await call('PUT', `${applications}/contract-unknown-app`, 404, {headers: operator, body: appUpdate});
 const updatedApp = await call('PUT', appPath, 200, {headers: operator, body: appUpdate});
 assert.equal(updatedApp.name, 'Contract App EU');

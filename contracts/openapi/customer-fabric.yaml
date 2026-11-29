@@ -4889,7 +4889,8 @@ components:
           items: {type: string, maxLength: 512}
           description: >-
             Exact URIs, under the same rules as redirect_uris, that the application may name as post_logout_redirect_uri when it
-            ends a customer's session (OpenID Connect RP-initiated logout). Absent means none; an update replaces the list.
+            ends a customer's session (OpenID Connect RP-initiated logout). Each must share scheme, host and port with one of the
+            redirect_uris. Absent means none; an update replaces the list.
         scopes: {type: array, items: {type: string, enum: [openid, offline_access, email, profile.read, profile.write]}}
     Application:
       type: object

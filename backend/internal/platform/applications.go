@@ -47,10 +47,24 @@ type applicationRequest struct {
 }
 
 // exactURI accepts an absolute https URI, or http on a loopback address, without credentials or a fragment.
+// Any "#" is refused, even an empty fragment, as Hydra does.
 func exactURI(raw string) bool {
 	u, err := url.Parse(raw)
 	loopback := u != nil && u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || u.Hostname() == "::1")
-	return err == nil && len(raw) <= 512 && u.Fragment == "" && u.User == nil && u.Host != "" && (u.Scheme == "https" || loopback)
+	return err == nil && len(raw) <= 512 && !strings.Contains(raw, "#") && u.User == nil && u.Host != "" && (u.Scheme == "https" || loopback)
+}
+
+// sameOrigin reports whether raw shares scheme, host and port with one of the redirect URIs, which Hydra
+// requires of a post-logout redirect URI.
+func sameOrigin(raw string, redirects []string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(redirects, func(r string) bool {
+		v, err := url.Parse(r)
+		return err == nil && v.Scheme == u.Scheme && v.Hostname() == u.Hostname() && v.Port() == u.Port()
+	})
 }
 
 // validate enforces the registration policy: a name, a public (PKCE) or confidential client, at most ten
@@ -77,6 +91,9 @@ func (req applicationRequest) validate() error {
 	for _, raw := range req.PostLogoutRedirectURIs {
 		if !exactURI(raw) {
 			return fmt.Errorf("each post-logout redirect URI must be an absolute https URI, or http on a loopback address, without a fragment")
+		}
+		if !sameOrigin(raw, req.RedirectURIs) {
+			return fmt.Errorf("each post-logout redirect URI must share scheme, host and port with a redirect URI")
 		}
 	}
 	if !slices.Contains(req.Scopes, "openid") {

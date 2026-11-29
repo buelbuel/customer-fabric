@@ -186,6 +186,13 @@ func TestApplicationsUpdateAndRotateSecrets(t *testing.T) {
 		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["http://shop.example.test/cb"],"scopes":["openid"]}`, 422},
 		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"]}`, 422},
 		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"post_logout_redirect_uris":["https://shop.example.test/bye#x"],"scopes":["openid"]}`, 422},
+		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb#"],"scopes":["openid"]}`, 422},
+		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"post_logout_redirect_uris":["https://www.example.test/bye"],"scopes":["openid"]}`, 422},
+		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"post_logout_redirect_uris":["https://shop.example.test:8443/bye"],"scopes":["openid"]}`, 422},
+		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["http://127.0.0.1:5173/cb"],"post_logout_redirect_uris":["http://localhost:5173/bye"],"scopes":["openid"]}`, 422},
+		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"post_logout_redirect_uris":["http://shop.example.test/bye"],"scopes":["openid"]}`, 422},
+		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"post_logout_redirect_uris":["https://u:p@shop.example.test/bye"],"scopes":["openid"]}`, 422},
+		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"post_logout_redirect_uris":["https://shop.example.test/1","https://shop.example.test/2","https://shop.example.test/3","https://shop.example.test/4","https://shop.example.test/5","https://shop.example.test/6","https://shop.example.test/7","https://shop.example.test/8","https://shop.example.test/9","https://shop.example.test/10","https://shop.example.test/11"],"scopes":["openid"]}`, 422},
 		{apps + "/" + shop.ClientID, `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid"],"client_secret":"chosen"}`, 400},
 		{apps + "/unknown-app", `{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid"]}`, 404},
 	} {
@@ -193,6 +200,16 @@ func TestApplicationsUpdateAndRotateSecrets(t *testing.T) {
 	}
 	if client, _, _ := hydra.state(shop.ClientID); client["client_name"] != "Synthetic shop EU" {
 		t.Fatalf("a refused update changed the client: %v", client)
+	}
+	// An update that omits post-logout URIs clears them, as it replaces the whole registration.
+	spaUpdate := decode(expect(operatorSession(h, "PUT", apps+"/"+spa.ClientID, `{"name":"Synthetic SPA","type":"public","redirect_uris":["http://127.0.0.1:5173/cb"],"post_logout_redirect_uris":["http://127.0.0.1:5173/bye"],"scopes":["openid"]}`), 200))
+	if len(spaUpdate.PostLogoutRedirectURIs) != 1 {
+		t.Fatalf("post-logout URI not set: %+v", spaUpdate)
+	}
+	spaCleared := decode(expect(operatorSession(h, "PUT", apps+"/"+spa.ClientID, `{"name":"Synthetic SPA","type":"public","redirect_uris":["http://127.0.0.1:5173/cb"],"scopes":["openid"]}`), 200))
+	if _, _, ops := hydra.state(spa.ClientID); spaCleared.PostLogoutRedirectURIs == nil || len(spaCleared.PostLogoutRedirectURIs) != 0 ||
+		!strings.Contains(func() string { b, _ := json.Marshal(ops); return string(b) }(), `"path":"/post_logout_redirect_uris","value":[]`) {
+		t.Fatalf("omitting post-logout URIs did not clear them: %+v %v", spaCleared, ops)
 	}
 
 	// Rotation returns a new secret once; the provider now holds only that one.

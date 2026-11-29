@@ -272,7 +272,8 @@ def oidc_journey(page):
         return state
 
     logout("http://127.0.0.1:47321/elsewhere")
-    native.require(not captured, "Logout redirected to an unregistered post-logout URI")
+    native.require(not captured and page.url.startswith(origin + "/account/error") and "invalid_request" in page.url,
+                   "An unregistered post-logout URI was not refused by the provider")
     state = logout("http://127.0.0.1:47321/signed-out")
     native.require(captured and urlsplit(captured[-1]).path == "/signed-out"
                    and parse_qs(urlsplit(captured[-1]).query).get("state") == [state],
