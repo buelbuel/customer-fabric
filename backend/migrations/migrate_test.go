@@ -291,6 +291,42 @@ func TestCollectionMigrationNeverDropsCollectionDefinitions(t *testing.T) {
 	}
 }
 
+// The operator import list is served by its index, not by sorting the whole import history. The EXPLAIN
+// mirrors the ordering of ListImportReconciliation in queries/imports.sql; keep the two in step.
+func TestImportListUsesRecentIndex(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	if err := Apply(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+		t.Fatal(err)
+	}
+	var plan strings.Builder
+	rows, err := tx.Query(ctx, `EXPLAIN SELECT id FROM source_imports ORDER BY updated_at DESC, id LIMIT 100`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(line + "\n")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan.String(), "source_imports_recent") || strings.Contains(plan.String(), "Sort") {
+		t.Fatalf("the import list is not served by its index:\n%s", plan.String())
+	}
+}
+
 // The commit fence keeps every decision existing rows' times gave: for each change, the subscriptions
 // selected by commit epoch are exactly those its time selected before, ties and suspensions included.
 func TestCommitFenceBackfillKeepsTimeDecisions(t *testing.T) {
