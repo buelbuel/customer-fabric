@@ -168,7 +168,9 @@ func TestApplicationsUpdateAndRotateSecrets(t *testing.T) {
 		t.Fatalf("updated %+v", updated)
 	}
 	client, secret, ops := hydra.state(shop.ClientID)
-	if fields := patched(ops); strings.Join(fields, ",") != "replace /client_name,replace /redirect_uris,replace /post_logout_redirect_uris,replace /scope,replace /grant_types" || secret != shop.ClientSecret {
+	if fields := patched(ops); strings.Join(fields, ",") != "replace /client_name,replace /redirect_uris,replace /post_logout_redirect_uris,replace /scope,replace /grant_types,"+
+		"replace /authorization_code_grant_access_token_lifespan,replace /refresh_token_grant_access_token_lifespan,"+
+		"replace /authorization_code_grant_refresh_token_lifespan,replace /refresh_token_grant_refresh_token_lifespan" || secret != shop.ClientSecret {
 		t.Fatalf("an update patched %v, secret kept %v", fields, secret == shop.ClientSecret)
 	}
 	if updated.PostLogoutRedirectURIs[0] != "https://shop.example.test/signed-out" {
@@ -245,6 +247,30 @@ func TestApplicationsUpdateAndRotateSecrets(t *testing.T) {
 	var leaked int
 	if err := s.pool.QueryRow(context.Background(), `SELECT count(*) FROM operator_audit WHERE strpos(resource, $1) > 0`, rotated.ClientSecret).Scan(&leaked); err != nil || leaked != 0 {
 		t.Fatalf("the audit trail holds a secret: %d %v", leaked, err)
+	}
+
+	// Token lifetimes: bounded, refresh only with offline_access, read back in seconds, and reset to the
+	// provider's default when an update omits them.
+	for _, body := range []string{
+		`{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid"],"access_token_lifetime":299}`,
+		`{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid"],"access_token_lifetime":3601}`,
+		`{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid"],"refresh_token_lifetime":86400}`,
+		`{"name":"Shop","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid","offline_access"],"refresh_token_lifetime":3599}`,
+	} {
+		expect(operatorSession(h, "PUT", apps+"/"+shop.ClientID, body), 422)
+	}
+	timed := decode(expect(operatorSession(h, "PUT", apps+"/"+shop.ClientID,
+		`{"name":"Synthetic shop EU","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid","offline_access"],"access_token_lifetime":600,"refresh_token_lifetime":86400}`), 200))
+	client, _, _ = hydra.state(shop.ClientID)
+	if timed.AccessTokenLifetime == nil || *timed.AccessTokenLifetime != 600 || timed.RefreshTokenLifetime == nil || *timed.RefreshTokenLifetime != 86400 ||
+		client["authorization_code_grant_access_token_lifespan"] != "10m0s" || client["refresh_token_grant_access_token_lifespan"] != "10m0s" ||
+		client["refresh_token_grant_refresh_token_lifespan"] != "24h0m0s" {
+		t.Fatalf("lifetimes %+v stored %v", timed, client)
+	}
+	reset := decode(expect(operatorSession(h, "PUT", apps+"/"+shop.ClientID,
+		`{"name":"Synthetic shop EU","type":"confidential","redirect_uris":["https://shop.example.test/cb"],"scopes":["openid","offline_access"]}`), 200))
+	if client, _, _ = hydra.state(shop.ClientID); reset.AccessTokenLifetime != nil || client["authorization_code_grant_access_token_lifespan"] != nil {
+		t.Fatalf("an omitted lifetime was not reset: %+v %v", reset, client)
 	}
 
 	// Only application administrators may change applications.
