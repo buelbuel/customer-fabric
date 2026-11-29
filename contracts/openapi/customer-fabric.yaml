@@ -1816,8 +1816,9 @@ paths:
             permits the call, never the data. A contribution is visible only if its attribute is defined and its
             current access policy names both the operator reader and the record's source. The read is
             reader-scoped (reader is operator): each attribute is resolved over the visible contributions in
-            the canonical ranking, so it may differ from the canonical value when that comes from a hidden
-            source, and nothing hidden affects any field. Explanations and provenance list visible
+            the canonical ranking. Values are those available to the operator role, resolved from permitted
+            sources, and may differ from the canonical values used elsewhere in Customer Fabric; the read never
+            shows whether they do, and nothing hidden affects any field. Explanations and provenance list visible
             contributions only; provenance holds the 100 latest decisions on visible attributes. Record
             updated_at is the latest visible change or the record's creation, record versions are omitted, and
             the customer's updated_at follows its records. Definitions, policies and data are read in one
