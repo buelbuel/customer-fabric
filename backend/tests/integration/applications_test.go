@@ -13,8 +13,9 @@ import (
 	"github.com/customer-fabric/customer-fabric/backend/internal/platform"
 )
 
-// fakeHydra is a minimal Hydra admin API: clients by ID, patched with JSON Patch test and replace
-// operations, where replacing client_secret replaces the stored secret. Like Hydra, a patched client is
+// fakeHydra is a minimal Hydra admin API: clients by ID, patched with JSON Patch replace operations,
+// where replacing client_secret replaces the stored secret. Like Hydra v26, any op other than add,
+// remove or replace fails the whole patch with 500. Like Hydra, a patched client is
 // reported with a fresh created_at. It records the last patch so tests see exactly what was sent.
 type fakeHydra struct {
 	mu        sync.Mutex
@@ -71,13 +72,14 @@ func newFakeHydra(t *testing.T) (*fakeHydra, string) {
 			f.lastPatch = ops
 			next := public(f.clients[id])
 			for _, op := range ops {
+				if op["op"] != "add" && op["op"] != "remove" && op["op"] != "replace" {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+			}
+			for _, op := range ops {
 				field := strings.TrimPrefix(op["path"].(string), "/")
 				switch op["op"] {
-				case "test":
-					if a, _ := json.Marshal(next[field]); string(a) != func() string { b, _ := json.Marshal(op["value"]); return string(b) }() {
-						w.WriteHeader(http.StatusBadRequest)
-						return
-					}
 				case "replace":
 					if field == "client_secret" {
 						f.secrets[id] = op["value"].(string)
@@ -112,16 +114,12 @@ func (f *fakeHydra) add(id string, client map[string]any) {
 	f.clients[id] = client
 }
 
-// patched reports the fields a patch replaced, and the value it tested the auth method against.
-func patched(ops []map[string]any) (fields []string, tested any) {
+// patched reports the fields a patch replaced.
+func patched(ops []map[string]any) (fields []string) {
 	for _, op := range ops {
-		if op["op"] == "test" {
-			tested = op["value"]
-			continue
-		}
-		fields = append(fields, op["path"].(string))
+		fields = append(fields, op["op"].(string)+" "+op["path"].(string))
 	}
-	return fields, tested
+	return fields
 }
 
 // Application administrators update a registration and rotate a confidential client's secret. An
@@ -167,8 +165,8 @@ func TestApplicationsUpdateAndRotateSecrets(t *testing.T) {
 		t.Fatalf("updated %+v", updated)
 	}
 	client, secret, ops := hydra.state(shop.ClientID)
-	if fields, tested := patched(ops); strings.Join(fields, ",") != "/client_name,/redirect_uris,/scope,/grant_types" || tested != "client_secret_basic" || secret != shop.ClientSecret {
-		t.Fatalf("an update patched %v (tested %v), secret kept %v", fields, tested, secret == shop.ClientSecret)
+	if fields := patched(ops); strings.Join(fields, ",") != "replace /client_name,replace /redirect_uris,replace /scope,replace /grant_types" || secret != shop.ClientSecret {
+		t.Fatalf("an update patched %v, secret kept %v", fields, secret == shop.ClientSecret)
 	}
 	if grants, _ := json.Marshal(client["grant_types"]); string(grants) != `["authorization_code","refresh_token"]` || client["audience"] == nil {
 		t.Fatalf("updated client %v", client)
@@ -196,7 +194,7 @@ func TestApplicationsUpdateAndRotateSecrets(t *testing.T) {
 		t.Fatalf("rotation returned %q", rotated.ClientSecret)
 	}
 	client, secret, ops = hydra.state(shop.ClientID)
-	if fields, _ := patched(ops); strings.Join(fields, ",") != "/client_secret" || secret != rotated.ClientSecret ||
+	if fields := patched(ops); strings.Join(fields, ",") != "replace /client_secret" || secret != rotated.ClientSecret ||
 		client["client_name"] != "Synthetic shop EU" || len(rotated.RedirectURIs) != 2 || !rotated.CreatedAt.Equal(shop.CreatedAt) {
 		t.Fatalf("rotation patched %v, changed the registration or kept the old secret: %v", fields, client)
 	}

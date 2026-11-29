@@ -2039,8 +2039,8 @@ paths:
       description: >-
         Replace an application's name, redirect URIs and scopes under the registration policy. The client type never changes
         (register a new application instead), and the secret is kept and never returned. Settings Customer Fabric does not
-        manage are left unchanged. 409 for a client using an authentication method Customer Fabric does not register, or one
-        that changed during the update. Requires application_admin.
+        manage are left unchanged. 409 for a client using an authentication method Customer Fabric does not register. Requires
+        application_admin.
       security:
         - operatorBearer: []
         - operatorCookie: []

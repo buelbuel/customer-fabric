@@ -227,9 +227,9 @@ func (a *API) serveApplications(w http.ResponseWriter, r *http.Request) {
 // changeApplication updates an application's registration or rotates its secret with a JSON Patch, so
 // each touches only the fields it owns: a rotation replaces only the secret and an update only the name,
 // redirect URIs, scopes and grants. Neither can undo the other, and Hydra settings Customer Fabric does
-// not manage survive. A test operation pins the client's authentication method, so a client changed
-// meanwhile is refused rather than overwritten. Clients using an authentication method Customer Fabric
-// does not register are managed elsewhere and refused.
+// not manage survive. Hydra's patch allows only add, remove and replace, so nothing pins the client
+// between the read and the patch; clients using an authentication method Customer Fabric does not
+// register are managed elsewhere and refused when read.
 func (a *API) changeApplication(w http.ResponseWriter, r *http.Request, id string, rotate bool, unavailable func()) {
 	path := "/admin/clients/" + url.PathEscape(id)
 	var current hydraClient
@@ -255,7 +255,7 @@ func (a *API) changeApplication(w http.ResponseWriter, r *http.Request, id strin
 		Path  string `json:"path"`
 		Value any    `json:"value"`
 	}
-	ops := []op{{"test", "/token_endpoint_auth_method", current.TokenAuthMethod}}
+	var ops []op
 	secret := ""
 	if rotate {
 		if n, _ := io.ReadFull(http.MaxBytesReader(w, r.Body, 1), make([]byte, 1)); n > 0 {
@@ -296,10 +296,8 @@ func (a *API) changeApplication(w http.ResponseWriter, r *http.Request, id strin
 	case status == http.StatusNotFound:
 		writeProblem(w, problem(404, "Not found", "Unknown application."))
 		return
-	case status == http.StatusBadRequest || status == http.StatusConflict:
-		writeProblem(w, problem(409, "Application changed", "The application changed while it was being updated; read it and retry."))
-		return
 	default:
+		// Customer Fabric validated the change first, so any other answer is the provider's failure.
 		unavailable()
 		return
 	}
