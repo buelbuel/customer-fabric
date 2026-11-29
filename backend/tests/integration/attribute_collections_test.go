@@ -131,6 +131,7 @@ func TestThreeSourceCollectionResolution(t *testing.T) {
 	}
 	s.h = h
 	s.expect(s.operatorCall("POST", "/v1/operator/attributes/interests", `{"type":"string","max_items":3}`), 201)
+	s.disclose("interests", "console", "importer", "erp")
 	trustKey(t, s.h, viewOperator, "customer_number", "console", "importer", "erp")
 	sf := s.record(tokenA, `{"set":{"interests":["café","音楽"]},"identifiers":[{"namespace":"salesforce","value":"sf-001"},{"namespace":"customer_number","value":"C-42"}]}`)
 	shop := s.record(tokenB, `{"set":{"interests":["ski"]},"identifiers":[{"namespace":"shopify","value":"shop-001"},{"namespace":"customer_number","value":"C-42"}]}`)

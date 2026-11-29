@@ -169,7 +169,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			g.oauthLogin(w, r)
 		case r.URL.Path == "/account/oauth/consent" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
 			g.oauthConsent(w, r)
-		case r.URL.Path == "/account/oauth/logout" && r.Method == http.MethodGet:
+		case r.URL.Path == "/account/oauth/logout" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
 			g.oauthLogout(w, r)
 		default:
 			http.NotFound(w, r)

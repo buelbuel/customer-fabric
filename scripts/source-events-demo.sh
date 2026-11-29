@@ -30,6 +30,32 @@ event() { # ID EPOCH SEQUENCE CHANGE
     "$run" "$1" "$record" "$2" "$3" "$4"
 }
 
+# Typed attributes: definitions are immutable and the database is reused, so define each one once.
+define() { # NAME BODY
+  local status; status=$(curl -sS -o "$out" -w '%{http_code}' -H "Authorization: Bearer $operator" "$api/v1/operator/attributes/$1")
+  if [ "$status" = 404 ]; then
+    step "Operator defines $1" 201 '"revision":1' "$operator" POST "/v1/operator/attributes/$1" "$2"
+  else
+    step "Operator reads existing $1" 200 '"revision"' "$operator" GET "/v1/operator/attributes/$1"
+  fi
+}
+# Operator reads disclose only attributes whose access policy names the operator and the source (ADR 0018).
+grant() { # NAME
+  curl -sS -o "$out" -H "Authorization: Bearer $operator" "$api/v1/operator/attributes/$1/access"
+  if grep -q '"items":\[\]' "$out"; then
+    step "Operator may read $1 from importer" 201 '"revision":1' "$operator" POST "/v1/operator/attributes/$1/access" \
+      '{"readers":["operator"],"sources":["importer"]}'
+  else
+    step "Operator reads $1's access policy" 200 '"items"' "$operator" GET "/v1/operator/attributes/$1/access"
+  fi
+}
+define tier '{"type":"string"}'
+define region '{"type":"string"}'
+define loyalty_tier '{"type":"enum","values":["bronze","silver","gold"]}'
+define lifetime_value '{"type":"decimal"}'
+define signup_date '{"type":"date"}'
+for name in tier region loyalty_tier lifetime_value signup_date; do grant "$name"; done
+
 step "Operator reads the source epoch" 200 '"epoch"' "$operator" GET /v1/operator/sources/importer/epoch
 old=$(field epoch)
 if_match=$old
@@ -62,19 +88,6 @@ step "Profile has event values and provenance" 200 '"tier":"gold"' "$operator" G
 grep -q '"region":"eu"' "$out" && grep -q '"rule":"source-record"' "$out" && ! grep -q 'bronze\|platinum\|forged\|replayed' "$out" \
   || { echo "FAIL: profile did not match the applied events"; exit 1; }
 echo "PASS: source event ingestion for profile $profile"
-
-# Typed attributes: definitions are immutable and the database is reused, so define each one once.
-define() { # NAME BODY
-  local status; status=$(curl -sS -o "$out" -w '%{http_code}' -H "Authorization: Bearer $operator" "$api/v1/operator/attributes/$1")
-  if [ "$status" = 404 ]; then
-    step "Operator defines $1" 201 '"revision":1' "$operator" POST "/v1/operator/attributes/$1" "$2"
-  else
-    step "Operator reads existing $1" 200 '"revision"' "$operator" GET "/v1/operator/attributes/$1"
-  fi
-}
-define loyalty_tier '{"type":"enum","values":["bronze","silver","gold"]}'
-define lifetime_value '{"type":"decimal"}'
-define signup_date '{"type":"date"}'
 
 step "Source creates a second record" 201 '"id"' "$importer" POST /v1/profiles \
   "{\"set\":{\"display_name\":\"Second synthetic customer\"},\"identifiers\":[{\"namespace\":\"crm\",\"value\":\"$record-2\"}]}"

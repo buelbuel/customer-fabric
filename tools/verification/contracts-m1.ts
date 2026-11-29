@@ -447,8 +447,14 @@ await plainJSON(api, 'PATCH', `/v1/profiles/${collectionRecord.id}`, 422, {heade
   body: {set: {[collectionPath.split('/').pop()!]: ['a', 'b', 'c', 'd']}}});
 await plainJSON(api, 'PATCH', `/v1/profiles/${collectionRecord.id}`, 422, {headers: {...importer, 'Idempotency-Key': uuid(), 'If-Match': '"1"'},
   body: {set: {[collectionPath.split('/').pop()!]: ['a', null]}}});
+// Operator reads deny by default (ADR 0018): the profile_reader role alone discloses no attribute.
+const collectionName = collectionPath.split('/').pop()!;
+const ungoverned = await call('GET', `/v1/operator/profiles/${collectionRecord.id}`, 200, {headers: operator});
+assert.equal(ungoverned.attributes[collectionName], undefined, 'an attribute without an access policy was disclosed');
+assert.equal(ungoverned.records[0].attributes[collectionName], undefined, 'a record value without an access policy was disclosed');
+await call('POST', `${collectionPath}/access`, 201, {headers: operator, body: {readers: ['operator'], sources: ['importer']}});
 const collectionRead = await call('GET', `/v1/operator/profiles/${collectionRecord.id}`, 200, {headers: operator});
-assert.deepEqual(collectionRead.attributes[collectionPath.split('/').pop()!], ['café', '音楽']);
+assert.deepEqual(collectionRead.attributes[collectionName], ['café', '音楽']);
 
 const accessPath = `${attributePath}/access`;
 const accessGrant = {readers: ['operator', 'segmentation'], sources: ['importer']};
@@ -881,7 +887,8 @@ await call('GET', matchCandidates(anchor.id), 404, {headers: operator});
 await call('GET', `${matchCandidates(linked.id)}?x=1`, 400, {headers: operator});
 const proposals = await call('GET', matchCandidates(linked.id), 200, {headers: operator});
 assert.equal(proposals.source, 'importer');
-// Grant matching on two fixed signal paths (idempotently: the stack's database is reused) and review a real pair.
+// Grant matching, and operators who see the candidates, on two fixed signal paths (idempotently: the stack's
+// database is reused) and review a real pair.
 for (const path of ['email', 'family_name']) {
   if (!(await call('GET', attributeDefinitions, 200, {headers: operator})).items.some((item: any) => item.path === path)) {
     await call('POST', `${attributeDefinitions}/${path}`, 201, {headers: operator, body: {type: 'string'}});
@@ -889,9 +896,9 @@ for (const path of ['email', 'family_name']) {
   // Merge into the current policy so other readers and sources keep their access.
   const policies = (await call('GET', `${attributeDefinitions}/${path}/access`, 200, {headers: operator})).items;
   const current = policies.at(-1) ?? {readers: [], sources: []};
-  if (!current.readers.includes('matching') || !current.sources.includes('importer')) {
+  if (!current.readers.includes('matching') || !current.readers.includes('operator') || !current.sources.includes('importer')) {
     await call('POST', `${attributeDefinitions}/${path}/access`, 201, {headers: policies.length ? {...operator, 'If-Match': `"${policies.length}"`} : operator,
-      body: {readers: [...new Set([...current.readers, 'matching'])], sources: [...new Set([...current.sources, 'importer'])]}});
+      body: {readers: [...new Set([...current.readers, 'matching', 'operator'])], sources: [...new Set([...current.sources, 'importer'])]}});
   }
 }
 const pairEmail = `pair-${hex().slice(0, 12)}@example.com`;
@@ -925,6 +932,24 @@ await call('PUT', `${keyPath}/customer_number`, 401, {headers: importer, body: {
 await call('PUT', `${keyPath}/customer_number`, 422, {headers: operator, body: {sources: ['console']}});
 await call('PUT', `${keyPath}/customer_number`, 200, {headers: operator, body: {sources: ['console', 'importer']}});
 assert.ok((await call('GET', keyPath, 200, {headers: operator})).items.some((k: any) => k.namespace === 'customer_number'));
+// Operator reads disclose only governed attributes, so this scenario lets operators read both from both
+// sources. The database persists between local runs, so existing definitions and policies are reused.
+const discloseToOperator = async (path: string, sources: string[]) => {
+  const definition = `${attributeDefinitions}/${path}`;
+  const known = await fetch(api + definition, {headers: operator, redirect: 'error'});
+  await known.arrayBuffer();
+  if (known.status === 404) await call('POST', definition, 201, {headers: operator, body: {type: 'string'}});
+  const revisions = (await call('GET', `${definition}/access`, 200, {headers: operator})).items;
+  const latest = revisions.reduce((a: any, b: any) => (!a || b.revision > a.revision ? b : a), undefined);
+  if (!latest) {
+    await call('POST', `${definition}/access`, 201, {headers: operator, body: {readers: ['operator'], sources}});
+  } else if (!latest.readers.includes('operator') || !sources.every(source => latest.sources.includes(source))) {
+    await call('POST', `${definition}/access`, 201, {headers: {...operator, 'If-Match': `"${latest.revision}"`},
+      body: {readers: [...new Set([...latest.readers, 'operator'])], sources: [...new Set([...latest.sources, ...sources])]}});
+  }
+};
+await discloseToOperator('display_name', ['console', 'importer']);
+await discloseToOperator('loyalty_points', ['console', 'importer']);
 // The reconciler in the API process unites the existing records shortly after.
 const customerOf = (id: string) => call('GET', `/v1/operator/profiles/${id}`, 200, {headers: operator});
 let unifiedCustomer = await customerOf(shopRecord);
@@ -937,6 +962,8 @@ assert.deepEqual(unifiedCustomer.aliases, [shopRecord]);
 assert.equal(unifiedCustomer.attributes.display_name, 'Synthetic unified');
 assert.equal(unifiedCustomer.attributes.loyalty_points, '10');
 assert.equal(unifiedCustomer.records.find((r: any) => r.id === shopRecord).attributes.display_name, 'Synthetic overlap');
+assert.equal(unifiedCustomer.resolution.display_name.conflict, true);
+assert.equal(unifiedCustomer.resolution.display_name.candidates[0].record, unified);
 // A write to the unified ID reaches the source's own record.
 const routed = await plainJSON(api, 'PATCH', `/v1/profiles/${unified}`, 200, {headers: {...importer, 'Idempotency-Key': uuid(), 'If-Match': '"1"'}, body: {set: {loyalty_points: '11'}}});
 assert.equal(routed.id, shopRecord);
@@ -1045,10 +1072,67 @@ const applications = '/v1/operator/applications';
 await call('GET', applications, 401, {headers: importer});
 await call('POST', applications, 422, {headers: operator, body: {name: 'Bad', type: 'public', redirect_uris: ['http://example.test/cb'], scopes: ['openid']}});
 const confidential = await call('POST', applications, 201, {headers: operator,
-  body: {name: 'Contract App', type: 'confidential', redirect_uris: ['https://app.example.test/callback'], scopes: ['openid', 'profile.read']}});
+  body: {name: 'Contract App', type: 'confidential', redirect_uris: ['https://app.example.test/callback'], post_logout_redirect_uris: ['https://app.example.test/signed-out'], scopes: ['openid', 'profile.read']}});
 assert.ok(confidential.client_secret, 'a confidential application receives its secret once');
+assert.deepEqual(confidential.post_logout_redirect_uris, ['https://app.example.test/signed-out']);
 const registeredApps = await call('GET', applications, 200, {headers: operator});
 assert.ok(registeredApps.items.some((item: any) => item.client_id === confidential.client_id && item.client_secret === undefined));
+// Which secret Hydra accepts, asked at its token endpoint with an unusable code: 401 invalid_client for a
+// wrong secret, 400 invalid_grant once the client authenticated.
+const hydraAccepts = async (secret: string) => {
+  const response = await fetch('http://hydra:4444/oauth2/token', {method: 'POST', redirect: 'error', keepalive: false,
+    headers: {'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Basic ${btoa(`${encodeURIComponent(confidential.client_id)}:${encodeURIComponent(secret)}`)}`},
+    body: new URLSearchParams({grant_type: 'authorization_code', code: 'contract-unusable-code', redirect_uri: 'https://app.example.test/callback'})});
+  await response.arrayBuffer();
+  assert.ok(response.status === 400 || response.status === 401, `token endpoint answered ${response.status}`);
+  return response.status === 400;
+};
+assert.ok(await hydraAccepts(confidential.client_secret), 'the registered secret authenticates');
+assert.ok(!(await hydraAccepts('not-the-secret')), 'a wrong secret is refused');
+// An update replaces the registration but keeps the secret; the type cannot change.
+const appPath = `${applications}/${confidential.client_id}`;
+const appUpdate = {name: 'Contract App EU', type: 'confidential', redirect_uris: ['https://app.example.test/callback', 'https://app.example.test/second'],
+  post_logout_redirect_uris: ['https://app.example.test/goodbye'], scopes: ['openid', 'profile.read', 'offline_access'],
+  access_token_lifetime: 900, refresh_token_lifetime: 86400};
+await call('PUT', appPath, 401, {headers: importer, body: appUpdate});
+await call('PUT', appPath, 422, {headers: operator, body: {...appUpdate, type: 'public'}});
+await call('PUT', appPath, 422, {headers: operator, body: {...appUpdate, post_logout_redirect_uris: ['https://other.example.test/bye']}});
+await call('PUT', `${applications}/contract-unknown-app`, 404, {headers: operator, body: appUpdate});
+const updatedApp = await call('PUT', appPath, 200, {headers: operator, body: appUpdate});
+assert.equal(updatedApp.name, 'Contract App EU');
+assert.equal(updatedApp.client_secret, undefined);
+assert.deepEqual(updatedApp.redirect_uris, appUpdate.redirect_uris);
+assert.deepEqual(updatedApp.post_logout_redirect_uris, appUpdate.post_logout_redirect_uris);
+assert.equal(updatedApp.access_token_lifetime, 900, 'Hydra stored the access token lifetime');
+assert.equal(updatedApp.refresh_token_lifetime, 86400, 'Hydra stored the refresh token lifetime');
+await call('PUT', appPath, 422, {headers: operator, body: {...appUpdate, access_token_lifetime: 7200}});
+// Hydra stored the lifetimes, not only echoed them, and an update without them restores the defaults.
+const storedApp = (await call('GET', applications, 200, {headers: operator})).items.find((item: any) => item.client_id === confidential.client_id);
+assert.equal(storedApp.access_token_lifetime, 900);
+assert.equal(storedApp.refresh_token_lifetime, 86400);
+const {access_token_lifetime: _a, refresh_token_lifetime: _r, ...withoutLifetimes} = appUpdate;
+await call('PUT', appPath, 200, {headers: operator, body: withoutLifetimes});
+const defaultedApp = (await call('GET', applications, 200, {headers: operator})).items.find((item: any) => item.client_id === confidential.client_id);
+assert.equal(defaultedApp.access_token_lifetime, undefined, 'an omitted access token lifetime was not reset');
+assert.equal(defaultedApp.refresh_token_lifetime, undefined, 'an omitted refresh token lifetime was not reset');
+await call('PUT', appPath, 200, {headers: operator, body: appUpdate});
+assert.ok((await call('GET', applications, 200, {headers: operator})).items.some((item: any) =>
+  item.client_id === confidential.client_id && item.post_logout_redirect_uris.includes('https://app.example.test/goodbye')), 'Hydra stored the post-logout URI');
+assert.equal(updatedApp.created_at, confidential.created_at, 'an update keeps the registration time');
+assert.ok(await hydraAccepts(confidential.client_secret), 'an update kept the secret');
+// A rotation returns a new secret once; Hydra refuses the old one at once.
+const rotatedApp = await call('POST', `${appPath}/secret`, 200, {headers: operator});
+assert.ok(rotatedApp.client_secret && rotatedApp.client_secret !== confidential.client_secret);
+assert.equal(rotatedApp.name, 'Contract App EU');
+assert.deepEqual(rotatedApp.redirect_uris, appUpdate.redirect_uris, 'a rotation changes only the secret');
+assert.equal(rotatedApp.created_at, confidential.created_at, 'a rotation keeps the registration time');
+assert.ok(await hydraAccepts(rotatedApp.client_secret), 'the rotated secret authenticates');
+assert.ok(!(await hydraAccepts(confidential.client_secret)), 'the old secret stopped working');
+await call('POST', `${applications}/contract-unknown-app/secret`, 404, {headers: operator});
+const publicApp = await call('POST', applications, 201, {headers: operator,
+  body: {name: 'Contract SPA', type: 'public', redirect_uris: ['http://127.0.0.1:5173/callback'], scopes: ['openid']}});
+await call('POST', `${applications}/${publicApp.client_id}/secret`, 409, {headers: operator});
+await call('DELETE', `${applications}/${publicApp.client_id}`, 204, {headers: operator});
 await call('DELETE', `${applications}/${confidential.client_id}`, 204, {headers: operator});
 await call('DELETE', `${applications}/${confidential.client_id}`, 404, {headers: operator});
 

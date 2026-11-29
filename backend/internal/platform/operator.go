@@ -82,7 +82,7 @@ func (a *API) serveOperator(w http.ResponseWriter, r *http.Request) {
 		}
 		slog.InfoContext(r.Context(), "operator read authorized", "operator_subject", subject, "action", resource)
 	}
-	a.serveProfileRead(w, r, id, collection)
+	a.serveProfileRead(w, r, id, collection, true)
 }
 
 // authorizeOperatorRead requires the profile_reader role. It writes the refusal itself, so callers only
@@ -152,13 +152,26 @@ func (a *API) authorizeOperator(r *http.Request) (identity.Operator, error) {
 	return identity.Operator{Roles: identity.AllRoles()}, nil
 }
 
-func (a *API) serveProfileRead(w http.ResponseWriter, r *http.Request, id string, collection bool) {
+// serveProfileRead answers a unified customer read. Only operators see how attributes were resolved:
+// the explanation names the resolution policies, which source credentials may not read.
+func (a *API) serveProfileRead(w http.ResponseWriter, r *http.Request, id string, collection, operator bool) {
 	ctx := r.Context()
 	if !collection {
-		customer, err := a.Store.Get(ctx, id)
+		// Operators read under the attribute access policies; the role only permits the call. The
+		// development source read (operator false) stays ungoverned and without explanations.
+		read := a.Store.Get
+		if operator {
+			read = func(ctx context.Context, id string) (profiles.Customer, error) {
+				return a.Store.GetFor(ctx, id, profiles.ReaderOperator)
+			}
+		}
+		customer, err := read(ctx, id)
 		if err != nil {
 			fail(w, err)
 			return
+		}
+		if !operator {
+			customer.Resolution = nil
 		}
 		writeJSON(w, 200, customer)
 		return

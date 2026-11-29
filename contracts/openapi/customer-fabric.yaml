@@ -1162,7 +1162,8 @@ paths:
       description: >-
         Other active source records that may be the same person as this source record, compared in one read-only snapshot. A
         candidate is a proposal for review: nothing is linked, merged or authorized. Only values of email, phone, given_name,
-        family_name and customer_reference whose access policy grants the matching reader for the owning source take part. Email, phone
+        family_name and customer_reference whose access policy grants both the matching and the operator reader for the owning source
+        take part, since candidates and their signals are shown to operators. Email, phone
         or a reference alone never makes a candidate; a shared identifier with different given names is conflicting. Each candidate
         names the signals that agree and disagree, never their values. Candidates are ordered strong, probable, conflicting and
         limited to 100 (total counts all). The population is not capped: the lookup scans its snapshot for records sharing an email,
@@ -1734,7 +1735,11 @@ paths:
       - {name: id, in: path, required: true, schema: {$ref: '#/components/schemas/ID'}}
     get:
       operationId: listMatchReviews
-      description: Operator decisions about candidate pairs involving this record, from either side, newest first (at most 200).
+      description: >-
+        Operator decisions about candidate pairs involving this record, from either side, newest first (at most 200). Each review
+        keeps the class and signals shown when it was made, disclosed under the current access policies: a signal appears only while
+        its attribute is granted to both the matching and the operator reader for both records' sources, and class is withheld once
+        any signal is not.
       security:
         - operatorBearer: []
         - operatorCookie: []
@@ -1811,7 +1816,19 @@ paths:
           description: >-
             The unified customer the profile belongs to (ADR 0018), named by its canonical ID; any member ID
             reads it. Its attributes are resolved per attribute under the resolution policies; every record's
-            own values, identifiers and up to 100 recent attribute decisions per record are included.
+            own values, identifiers and up to 100 recent attribute decisions per record are included, but only as
+            far as the attribute access policies let the operator reader see them. The profile_reader role
+            permits the call, never the data. A contribution is visible only if its attribute is defined and its
+            current access policy names both the operator reader and the record's source. The read is
+            reader-scoped (reader is operator): each attribute is resolved over the visible contributions in
+            the canonical ranking. Values are those available to the operator role, resolved from permitted
+            sources, and may differ from the canonical values used elsewhere in Customer Fabric; the read never
+            shows whether they do, and nothing hidden affects any field. Explanations and provenance list visible
+            contributions only; provenance holds the 100 latest decisions on visible attributes. Record
+            updated_at is the latest visible change or the record's creation, record versions are omitted, and
+            the customer's updated_at follows its records. Definitions, policies and data are read in one
+            snapshot. Customer and record IDs, creation times and source identifiers are identity data, not
+            governed by attribute access policies.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/UnifiedCustomer'}
@@ -2078,15 +2095,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [name, type, redirect_uris, scopes]
-              properties:
-                name: {type: string, minLength: 1, maxLength: 100}
-                type: {type: string, enum: [public, confidential]}
-                redirect_uris: {type: array, minItems: 1, maxItems: 10, items: {type: string, maxLength: 512}}
-                scopes: {type: array, items: {type: string, enum: [openid, offline_access, email, profile.read, profile.write]}}
+            schema: {$ref: '#/components/schemas/ApplicationRequest'}
       responses:
         '201':
           description: The registered application
@@ -2107,6 +2116,39 @@ paths:
   /v1/operator/applications/{client_id}:
     parameters:
       - {name: client_id, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$'}}
+    put:
+      operationId: updateApplication
+      description: >-
+        Replace an application's name, redirect URIs and scopes under the registration policy. The client type never changes
+        (register a new application instead), and the secret is kept and never returned. Settings Customer Fabric does not
+        manage are left unchanged. 409 for a client using an authentication method Customer Fabric does not register. Requires
+        application_admin.
+      security:
+        - operatorBearer: []
+        - operatorCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ApplicationRequest'}
+      responses:
+        '200':
+          description: The updated application, without a secret
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Application'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '405': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '413': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
+        '422': {$ref: '#/components/responses/Problem'}
+        '429': {$ref: '#/components/responses/Problem'}
+        '500': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
     delete:
       operationId: deleteApplication
       description: Delete an OAuth application; its clients can no longer start sign-ins or refresh tokens. Requires application_admin.
@@ -2120,6 +2162,37 @@ paths:
         '403': {$ref: '#/components/responses/Problem'}
         '404': {$ref: '#/components/responses/Problem'}
         '405': {$ref: '#/components/responses/Problem'}
+        '429': {$ref: '#/components/responses/Problem'}
+        '500': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+  /v1/operator/applications/{client_id}/secret:
+    parameters:
+      - {name: client_id, in: path, required: true, schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$'}}
+    post:
+      operationId: rotateApplicationSecret
+      description: >-
+        Replace a confidential application's secret with a new random one, returned once. The old secret stops working at
+        once and nothing else about the application changes; access tokens already issued stay valid until they expire. No
+        request body. 409 for a public application, which uses PKCE and has no secret, or a client using an authentication
+        method Customer Fabric does not register. Requires application_admin.
+      security:
+        - operatorBearer: []
+        - operatorCookie: []
+      responses:
+        '200':
+          description: The application with its new secret
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Application'}
+                  - {required: [client_secret]}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '405': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
         '429': {$ref: '#/components/responses/Problem'}
         '500': {$ref: '#/components/responses/Problem'}
         '503': {$ref: '#/components/responses/Problem'}
@@ -4251,8 +4324,9 @@ components:
       type: string
       enum: [operator, segmentation, activation, matching]
       description: >-
-        A use of governed values: the operator unified view, segment evaluation, activation payloads, or identity-match candidates. Customers are not a reader;
-        customer access to source attributes needs its own authorization decision.
+        A use of governed values: the operator unified view, segment evaluation, activation payloads, or identity-match candidates. Match candidates are shown to
+        operators, so a value takes part in them only when the operator reader is granted too. Customers are not a reader; customer access to source attributes
+        needs its own authorization decision.
     AccessPolicyRequest:
       type: object
       additionalProperties: false
@@ -4795,7 +4869,7 @@ components:
         profile_id: {$ref: '#/components/schemas/ID'}
         candidate_profile_id: {$ref: '#/components/schemas/ID'}
         decision: {type: string, enum: [same_person, different_people]}
-        class: {type: string, enum: [strong, probable, conflicting]}
+        class: {type: string, enum: [strong, probable, conflicting, withheld], description: withheld when a signal the review was made on is no longer visible.}
         agree: {type: array, items: {type: string}}
         disagree: {type: array, items: {type: string}}
         reviewed_at: {type: string, format: date-time}
@@ -4819,18 +4893,55 @@ components:
               version: {type: integer, minimum: 1}
               fields: {type: array, items: {type: string, enum: [display_name, preferred_language, timezone]}}
               changed_at: {type: string, format: date-time}
+    ApplicationRequest:
+      type: object
+      additionalProperties: false
+      required: [name, type, redirect_uris, scopes]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 100}
+        type: {type: string, enum: [public, confidential]}
+        redirect_uris: {type: array, minItems: 1, maxItems: 10, items: {type: string, maxLength: 512}}
+        post_logout_redirect_uris:
+          type: array
+          maxItems: 10
+          items: {type: string, maxLength: 512}
+          description: >-
+            Exact URIs, under the same rules as redirect_uris, that the application may name as post_logout_redirect_uri when it
+            ends a customer's session (OpenID Connect RP-initiated logout). Each must share scheme, host and port with one of the
+            redirect_uris. Absent means none; an update replaces the list.
+        scopes: {type: array, items: {type: string, enum: [openid, offline_access, email, profile.read, profile.write]}}
+        access_token_lifetime:
+          type: integer
+          minimum: 300
+          maximum: 3600
+          description: >-
+            Seconds an access token issued to this application stays valid, from the authorization code or a refresh. Access
+            tokens are verified locally and cannot be revoked early, so applications may shorten them below the provider's hour.
+            Absent means the provider's default; an update that omits it restores the default. A change applies to tokens issued
+            afterwards; tokens already issued keep their expiry.
+        refresh_token_lifetime:
+          type: integer
+          minimum: 3600
+          maximum: 2592000
+          description: >-
+            Seconds a refresh token stays valid from its issue or last refresh; each refresh issues a new one, so an application
+            that keeps refreshing keeps its access. Needs the offline_access scope. Absent means the provider's default of 30
+            days; an update that omits it restores the default. A change applies to tokens issued afterwards.
     Application:
       type: object
       additionalProperties: false
-      required: [client_id, name, type, redirect_uris, scopes, created_at]
+      required: [client_id, name, type, redirect_uris, post_logout_redirect_uris, scopes, created_at]
       properties:
         client_id: {type: string}
         name: {type: string}
         type: {type: string, enum: [public, confidential]}
         redirect_uris: {type: array, items: {type: string}}
+        post_logout_redirect_uris: {type: array, items: {type: string}}
         scopes: {type: array, items: {type: string}}
+        access_token_lifetime: {type: integer, minimum: 1, description: Seconds; absent when the provider's default applies.}
+        refresh_token_lifetime: {type: integer, minimum: 1, description: Seconds; absent when the provider's default applies.}
         created_at: {type: string, format: date-time}
-        client_secret: {type: string, description: Returned once, when a confidential application is registered.}
+        client_secret: {type: string, description: 'Returned once: when a confidential application is registered or its secret is rotated.'}
     SourceEpoch:
       type: object
       additionalProperties: false
@@ -5177,37 +5288,51 @@ components:
       additionalProperties: false
       description: >-
         One active association. Status included contributes values. Status restricted (restricted profile or non-active record lifecycle), not_source_owned or
-        multiple_identifiers contributes none and carries only its association metadata.
-      required: [association_id, source, linked_at, status, withheld_attributes]
+        multiple_identifiers contributes none and carries only its association metadata. Nothing here depends on values the reader may not see:
+        there is no count of withheld attributes and no version, and updated_at is the record's latest visible write.
+      required: [association_id, source, linked_at, status]
       properties:
         association_id: {$ref: '#/components/schemas/ID'}
         source: {type: string}
         linked_at: {type: string, format: date-time}
         status: {type: string, enum: [included, restricted, not_source_owned, multiple_identifiers]}
         record_profile_id: {$ref: '#/components/schemas/ID'}
-        profile_version: {type: integer, minimum: 1}
-        updated_at: {type: string, format: date-time}
-        withheld_attributes: {type: integer, minimum: 0, description: Attributes of an included record that this view may not disclose.}
+        updated_at: {type: string, format: date-time, description: The record's latest write of a value this view discloses; absent when it discloses none.}
     UnifiedCustomer:
       type: object
       required: [id, aliases, attributes, resolved_from, records, identifiers, provenance, created_at, updated_at]
       properties:
         id: {$ref: '#/components/schemas/ID', description: Canonical ID, the oldest member's}
+        reader:
+          type: string
+          enum: [operator]
+          description: >-
+            Present on a governed read: attributes, explanations, record values and provenance are what this reader may see,
+            resolved over the visible contributions.
         aliases: {type: array, items: {$ref: '#/components/schemas/ID'}, description: The other member IDs; each reads this customer.}
         attributes: {$ref: '#/components/schemas/Attributes', description: Resolved attributes}
         resolved_from:
           type: object
           description: The member record each resolved attribute comes from.
           additionalProperties: {$ref: '#/components/schemas/ID'}
+        resolution:
+          type: object
+          description: >-
+            How each visible attribute was resolved, over the contributions the operator may see, in the canonical ranking. The
+            first candidate of an attribute with a resolved value is that value; an attribute whose visible contributions are all
+            withdrawn has no selected candidate and no resolved value. conflict compares, and source_priority names, visible contributions and
+            sources only. Operator reads only, and absent when nothing is disclosed; source credentials never receive it,
+            because it names the resolution policies.
+          additionalProperties: {$ref: '#/components/schemas/AttributeResolution'}
         records:
           type: array
           items:
             type: object
-            required: [id, version, attributes, created_at, updated_at]
+            required: [id, attributes, created_at, updated_at]
             properties:
               id: {$ref: '#/components/schemas/ID'}
               source: {type: string, description: Absent for a customer's profile anchor}
-              version: {type: integer, minimum: 1}
+              version: {type: integer, minimum: 1, description: Absent on a governed read, where it would count writes the reader may not see.}
               attributes: {$ref: '#/components/schemas/Attributes'}
               created_at: {type: string, format: date-time}
               updated_at: {type: string, format: date-time}
@@ -5237,6 +5362,38 @@ components:
               outcome: {enum: [accepted, rejected]}
               rule: {enum: [source-record, first-writer-owns], description: first-writer-owns marks decisions made before ADR 0018.}
               attribute_revision: {type: integer, minimum: 1, description: Definition revision an accepted value was validated under. Absent for untyped values and removals.}
+    AttributeResolution:
+      type: object
+      additionalProperties: false
+      required: [rule, conflict, candidates]
+      properties:
+        rule:
+          type: string
+          enum: [source_priority, most_recent, earliest_held]
+          description: >-
+            The attribute's resolution policy, or earliest_held without one: the earliest value still held wins. Equally ranked
+            values fall back to the earliest value still held, then the lower record ID.
+        source_priority:
+          type: array
+          items: {type: string}
+          description: The policy's source order; present for source_priority only. Unlisted sources rank after listed ones.
+        conflict: {type: boolean, description: True when members hold different live values.}
+        candidates:
+          type: array
+          minItems: 1
+          description: Every member's contribution. Live values first in rank order, the selected one leading; then withdrawals by record ID.
+          items:
+            type: object
+            additionalProperties: false
+            required: [record, source, selected, withdrawn, contributed_at, updated_at]
+            properties:
+              record: {$ref: '#/components/schemas/ID'}
+              source: {type: string}
+              value: {$ref: '#/components/schemas/AttributeValue', description: Absent for a withdrawal.}
+              selected: {type: boolean}
+              withdrawn: {type: boolean}
+              contributed_at: {type: string, format: date-time, description: 'For a live value, when the record began holding a value for this attribute without a withdrawal since; later changes keep it. For a withdrawal, when the withdrawn value began, or the removal time if the record never held one.'}
+              updated_at: {type: string, format: date-time, description: 'When the record last wrote this attribute: its last change, or for a withdrawal the removal.'}
     Problem:
       type: object
       required: [type, title, status, detail]
