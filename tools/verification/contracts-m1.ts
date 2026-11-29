@@ -67,7 +67,9 @@ async function call(method: string, url: string, expected: number, options: Opti
   while (response.status === 429 && expected !== 429) {
     await response.arrayBuffer();
     await new Promise(resolve => setTimeout(resolve, Math.max(1, Number(response.headers.get('retry-after') ?? '60')) * 1000));
-    response = await fetch(api + url, {method, headers, body, redirect: 'error'});
+    // The wait matches the API's 60-second idle timeout, so a pooled connection may be closing just as it
+    // is reused (ECONNRESET). The repeat always opens a fresh connection.
+    response = await fetch(api + url, {method, headers, body, redirect: 'error', keepalive: false});
   }
   assert.equal(response.status, expected, `${label}: got ${response.status}`);
   const documented = operation.responses[String(response.status)];
@@ -95,7 +97,7 @@ async function call(method: string, url: string, expected: number, options: Opti
 async function plain(base: string, method: string, url: string, expected: number, options: Options = {}) {
   const headers: Headers = {Accept: 'application/json', ...options.headers};
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-  const send = () => fetch(base + url, {method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body), redirect: 'manual'});
+  const send = (keepalive = true) => fetch(base + url, {method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body), redirect: 'manual', keepalive});
   let response = await send();
   // The API's rate limit refuses a request before handling it, so waiting out the window and repeating it
   // is safe, as in call().
@@ -103,7 +105,8 @@ async function plain(base: string, method: string, url: string, expected: number
     // The refused response is read first, so its connection is not reused half-read.
     await response.arrayBuffer();
     await new Promise(resolve => setTimeout(resolve, Math.max(1, Number(response.headers.get('retry-after') ?? '60')) * 1000));
-    response = await send();
+    // A fresh connection, as in call(): the idle one may be closing after the API's 60-second idle timeout.
+    response = await send(false);
   }
   assert.equal(response.status, expected, `${method} ${url.split('?')[0]}: got ${response.status}`);
   return response;
@@ -1020,6 +1023,17 @@ const prefsSaved = await call('PUT', preferences, 200, {headers: {...customer.na
 assert.equal(prefsSaved.preferred_language, 'de-DE');
 await call('PUT', preferences, 428, {headers: customer.native, body: {timezone: 'UTC'}});
 await call('PUT', preferences, 412, {headers: {...customer.native, 'If-Match': `"${prefsSaved.version + 1}"`}, body: {timezone: 'UTC'}});
+
+// Source import reconciliation does not expose source payloads or mappings.
+const operatorImports = '/v1/operator/imports';
+const importedForReconciliation = await plainJSON(api, 'POST', '/v1/imports', 201, {headers: importer, body: {max_errors: 1}});
+await call('GET', operatorImports, 401, {headers: importer});
+const reconciledImports = await call('GET', operatorImports, 200, {headers: operator});
+assert.ok(reconciledImports.items.some((item: any) => item.id === importedForReconciliation.id));
+await call('GET', `${operatorImports}/${uuid()}`, 404, {headers: operator});
+const reconciledImport = await call('GET', `${operatorImports}/${importedForReconciliation.id}`, 200, {headers: operator});
+assert.equal(reconciledImport.resume_at, 1);
+assert.deepEqual(reconciledImport.quarantine, []);
 
 // Operator writes are audited without bodies; the development bearer is recorded as such.
 await call('GET', '/v1/operator/audit', 401, {headers: importer});
