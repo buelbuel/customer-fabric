@@ -5188,17 +5188,16 @@ components:
       additionalProperties: false
       description: >-
         One active association. Status included contributes values. Status restricted (restricted profile or non-active record lifecycle), not_source_owned or
-        multiple_identifiers contributes none and carries only its association metadata.
-      required: [association_id, source, linked_at, status, withheld_attributes]
+        multiple_identifiers contributes none and carries only its association metadata. Nothing here depends on values the reader may not see:
+        there is no count of withheld attributes and no version, and updated_at is the record's latest visible write.
+      required: [association_id, source, linked_at, status]
       properties:
         association_id: {$ref: '#/components/schemas/ID'}
         source: {type: string}
         linked_at: {type: string, format: date-time}
         status: {type: string, enum: [included, restricted, not_source_owned, multiple_identifiers]}
         record_profile_id: {$ref: '#/components/schemas/ID'}
-        profile_version: {type: integer, minimum: 1}
-        updated_at: {type: string, format: date-time}
-        withheld_attributes: {type: integer, minimum: 0, description: Attributes of an included record that this view may not disclose.}
+        updated_at: {type: string, format: date-time, description: The record's latest write of a value this view discloses; absent when it discloses none.}
     UnifiedCustomer:
       type: object
       required: [id, aliases, attributes, resolved_from, records, identifiers, provenance, created_at, updated_at]

@@ -274,7 +274,9 @@ func TestCustomer360DisclosureIsSnapshotConsistent(t *testing.T) {
 			}
 		}()
 	}
-	for revision := 2; revision <= 41; revision++ {
+	// Flip at least 40 times, and on until a read has seen the visible state, so the skew the invariant
+	// detects is exercised.
+	for revision := 2; revision <= 41 || (len(seen) == 0 && revision <= 2001); revision++ {
 		flip(revision, revision%2 == 0)
 	}
 	close(stop)
@@ -284,6 +286,6 @@ func TestCustomer360DisclosureIsSnapshotConsistent(t *testing.T) {
 		t.Fatalf("a read mixed policy and data states: %s", e)
 	}
 	if len(seen) == 0 {
-		t.Log("no read observed the visible state; the invariant was still checked on every read")
+		t.Fatal("no read observed the visible state, so the invariant was never exercised")
 	}
 }

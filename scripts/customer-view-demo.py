@@ -98,7 +98,8 @@ def main():
     m1.require("platinum" not in serialized, "An ambiguous record disclosed a value")
     m1.require(sorted(r["status"] for r in view["records"]) == ["included", "included", "multiple_identifiers"],
                "The record with two identifiers must be reported as ambiguous")
-    m1.require(sum(r["withheld_attributes"] for r in view["records"]) == 2, "The restricted and undefined attributes must be counted")
+    m1.require(all("withheld_attributes" not in r and "profile_version" not in r for r in view["records"]),
+               "Records must not reveal how many values were withheld or how often they changed")
 
     m1.require(m1.request(m1.API, "GET", m1.CUSTOMER, 200, headers=customer, read_json=True) == anchor,
                "The view changed the customer anchor")
