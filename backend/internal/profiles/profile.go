@@ -52,7 +52,9 @@ type Customer struct {
 	Aliases      []string                   `json:"aliases"`
 	Attributes   map[string]json.RawMessage `json:"attributes"`
 	ResolvedFrom map[string]string          `json:"resolved_from"`
-	Records      []SourceRecord             `json:"records"`
+	// Resolution explains every attribute a member has contributed to, withdrawn ones included.
+	Resolution map[string]Resolution `json:"resolution"`
+	Records    []SourceRecord        `json:"records"`
 	Identifiers  []Identifier               `json:"identifiers"`
 	Provenance   []Decision                 `json:"provenance"`
 	CreatedAt    time.Time                  `json:"created_at"`

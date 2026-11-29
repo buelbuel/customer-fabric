@@ -48,3 +48,51 @@ func TestResolve(t *testing.T) {
 		}
 	}
 }
+
+// Explain names the rule, flags disagreement and ranks every contribution as Resolve does: the selected
+// value leads, live values follow best first, withdrawals come last.
+func TestExplain(t *testing.T) {
+	alice, alicia, ali := contribution("r1", "salesforce", `"Alice"`, 1, 5), contribution("r2", "shopify", `"Alicia"`, 2, 9), contribution("r3", "erp", `"Ali"`, 3, 3)
+	gone := contribution("r4", "erp", "", 1, 10)
+	order := func(r Resolution) (s string) {
+		for _, c := range r.Candidates {
+			s += c.Record
+			if c.Selected {
+				s += "*"
+			}
+			if c.Withdrawn {
+				s += "-"
+			}
+		}
+		return s
+	}
+	priority := &ResolutionPolicy{Strategy: "source_priority", SourcePriority: []string{"erp", "shopify"}}
+	for name, tc := range map[string]struct {
+		policy   *ResolutionPolicy
+		in       []Contribution
+		rule     string
+		conflict bool
+		order    string
+	}{
+		"earliest held":       {nil, []Contribution{ali, gone, alicia, alice}, RuleEarliestHeld, true, "r1*r2r3r4-"},
+		"source priority":     {priority, []Contribution{alice, alicia, ali}, "source_priority", true, "r3*r2r1"},
+		"most recent":         {&ResolutionPolicy{Strategy: "most_recent"}, []Contribution{alice, alicia, ali}, "most_recent", true, "r2*r1r3"},
+		"agreeing values":     {nil, []Contribution{alice, contribution("r5", "erp", ` "Alice" `, 4, 4)}, RuleEarliestHeld, false, "r1*r5"},
+		"only withdrawals":    {nil, []Contribution{gone}, RuleEarliestHeld, false, "r4-"},
+		"one value, withdraw": {nil, []Contribution{gone, alicia}, RuleEarliestHeld, false, "r2*r4-"},
+	} {
+		r := Explain(tc.policy, tc.in)
+		if r.Rule != tc.rule || r.Conflict != tc.conflict || order(r) != tc.order {
+			t.Errorf("%s: rule %s conflict %v order %s", name, r.Rule, r.Conflict, order(r))
+		}
+		if chosen, ok := Resolve(tc.policy, tc.in); ok && r.Candidates[0].Record != chosen.Record {
+			t.Errorf("%s: explanation leads with %s, resolution chose %s", name, r.Candidates[0].Record, chosen.Record)
+		}
+	}
+	if r := Explain(priority, []Contribution{alice}); len(r.SourcePriority) != 2 || r.SourcePriority[0] != "erp" {
+		t.Errorf("priority not reported: %+v", r)
+	}
+	if r := Explain(nil, []Contribution{gone}); r.Candidates[0].Value != nil || r.Candidates[0].Selected {
+		t.Errorf("a withdrawal disclosed or selected a value: %+v", r.Candidates[0])
+	}
+}

@@ -80,6 +80,7 @@ A unified customer's attributes are resolved per attribute from its members' val
   - a removal withdraws only that source's value.
 - **Readers:**
   - The operator profile API lists unified customers by canonical ID and shows each one: aliases, members with their own values and versions, resolved attributes with the record each comes from, identifiers and provenance. Its identity history lists links and decisions.
+  - Each attribute's resolution is explained, as the same computation, on the same snapshot: the rule applied (the policy, or `earliest_held`), whether members' live values conflict, and every member's contribution ranked as the rule ranks it, with its source, record, value, and contribution and update times. Withdrawals are listed and never selected. Added 2026-11-29 for [#76](https://github.com/buelbuel/customer-fabric/issues/76).
   - The governed customer view, matching, consent, segments and activation keep reading source records, unchanged.
 - **Not done here:**
   - automatic linking by probabilistic match classes (match reviews stay advisory);
