@@ -73,16 +73,15 @@ func (s *suite) customer(id string) profiles.Customer {
 	return c
 }
 
-// recordVersion is a source record's own version, the one its writes expect.
+// recordVersion is a source record's own version, the one its writes expect. Governed operator reads
+// omit versions, so it is read from the database.
 func (s *suite) recordVersion(id string) int64 {
 	s.t.Helper()
-	for _, r := range s.customer(id).Records {
-		if r.ID == id {
-			return r.Version
-		}
+	var v int64
+	if err := s.pool.QueryRow(context.Background(), `SELECT version FROM profiles WHERE id = $1`, id).Scan(&v); err != nil {
+		s.t.Fatalf("record %s: %v", id, err)
 	}
-	s.t.Fatalf("record %s missing from its customer", id)
-	return 0
+	return v
 }
 
 func (s *suite) patch(token, id, body string, version int64) *httptest.ResponseRecorder {

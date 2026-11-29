@@ -60,10 +60,10 @@ func pathAnywhere(c profiles.Customer, path string) bool {
 }
 
 // The operator Customer 360 read discloses only what the attribute access policies permit
-// (ADR 0018). The profile_reader role permits the call, never the data. Resolution stays canonical:
-// a value whose winning source the reader may not see withholds the whole attribute rather than
-// promoting a lower-ranked one, and explanations never reveal hidden values through candidates,
-// conflict flags, source priorities or provenance.
+// (ADR 0018). The profile_reader role permits the call, never the data. The read is reader-scoped:
+// each attribute is resolved over the visible contributions in the canonical ranking, labelled with its
+// reader, so nothing hidden is presented as canonical and nothing hidden can be inferred from values,
+// candidates, conflict flags, source priorities, provenance or write times.
 func TestCustomer360DisclosesOnlyPermittedValues(t *testing.T) {
 	s := threeSources(t)
 	trustKey(t, s.h, viewOperator, "customer_number", "console", "importer", "loyalty")
@@ -86,8 +86,8 @@ func TestCustomer360DisclosesOnlyPermittedValues(t *testing.T) {
 		}
 	}
 
-	// display_name: the canonical winner is Salesforce's, which the policy does not name. The whole
-	// attribute is withheld; Shopify's and the ERP's permitted values do not stand in for it.
+	// display_name: the canonical winner is Salesforce's, which the policy does not name. The reader sees
+	// the visible values resolved among themselves, never Salesforce's.
 	s.disclose("display_name", "importer", "loyalty")
 	// tier: only Salesforce may be shown, so the ERP's competing value and the conflict stay hidden.
 	s.disclose("tier", "console")
@@ -104,12 +104,19 @@ func TestCustomer360DisclosesOnlyPermittedValues(t *testing.T) {
 	// nickname stays undefined.
 
 	body, c = s.operatorRead(sf)
-	for _, hidden := range []string{"display_name", "email", "billing_city", "nickname"} {
+	for _, hidden := range []string{"email", "billing_city", "nickname"} {
 		if pathAnywhere(c, hidden) || strings.Contains(body, `"`+hidden+`"`) {
 			t.Fatalf("%s was disclosed: %s", hidden, body)
 		}
 	}
-	for _, value := range []string{"Ada Lovelace", "Ada L.", "LOVELACE", "ada@example.test", "ada.l@example.test", "Berlin", "Countess", "standard", `"10"`} {
+	if c.Reader != profiles.ReaderOperator {
+		t.Fatalf("the read is not labelled with its reader: %s", body)
+	}
+	if name := c.Resolution["display_name"]; string(c.Attributes["display_name"]) != `"Ada L."` || c.ResolvedFrom["display_name"] != shop || !name.Conflict ||
+		candidates(name) != `importer="Ada L."*,loyalty="LOVELACE, ADA"` {
+		t.Fatalf("display_name %s resolved %s", candidates(name), c.Attributes["display_name"])
+	}
+	for _, value := range []string{"Ada Lovelace", "ada@example.test", "ada.l@example.test", "Berlin", "Countess", "standard", `"10"`} {
 		if strings.Contains(body, value) {
 			t.Fatalf("hidden value %s appears in the read: %s", value, body)
 		}
@@ -128,7 +135,10 @@ func TestCustomer360DisclosesOnlyPermittedValues(t *testing.T) {
 	}
 	// Records and provenance carry exactly the visible contributions.
 	for _, r := range c.Records {
-		want := map[string]string{sf: "loyalty_points,tier", shop: "order_count", erp: "loyalty_points"}[r.ID]
+		want := map[string]string{sf: "loyalty_points,tier", shop: "display_name,order_count", erp: "display_name,loyalty_points"}[r.ID]
+		if r.Version != 0 {
+			t.Fatalf("record %s discloses its write count", r.ID)
+		}
 		got := slices.Sorted(func(yield func(string) bool) {
 			for path := range r.Attributes {
 				if !yield(path) {
@@ -141,10 +151,18 @@ func TestCustomer360DisclosesOnlyPermittedValues(t *testing.T) {
 		}
 	}
 	for _, d := range c.Provenance {
-		visible := map[string][]string{"tier": {"console"}, "order_count": {"importer"}, "loyalty_points": {"loyalty", "console"}}[d.Path]
+		visible := map[string][]string{"display_name": {"importer", "loyalty"}, "tier": {"console"}, "order_count": {"importer"}, "loyalty_points": {"loyalty", "console"}}[d.Path]
 		if !slices.Contains(visible, d.Source) {
 			t.Fatalf("provenance discloses %s from %s", d.Path, d.Source)
 		}
+	}
+
+	// Writes the reader may not see change nothing in the read: not values, explanations, provenance,
+	// versions or times.
+	s.expect(s.patch(tokenC, erp, `{"set":{"billing_city":"Hamburg"}}`, s.recordVersion(erp)), 200)
+	s.expect(s.patch(tokenA, sf, `{"set":{"nickname":"Enchantress","display_name":"Augusta Ada King"}}`, s.recordVersion(sf)), 200)
+	if after, _ := s.operatorRead(sf); after != body {
+		t.Fatalf("hidden writes changed the read:\n%s\n%s", body, after)
 	}
 
 	// A hidden source's withdrawal is not shown; a visible one's is.
@@ -163,8 +181,8 @@ func TestCustomer360DisclosesOnlyPermittedValues(t *testing.T) {
 	// Granting Salesforce for display_name discloses the canonical value and the permitted alternatives.
 	s.expect(s.request("POST", "/v1/operator/attributes/display_name/access", `{"readers":["operator"],"sources":["console","importer"]}`, "", viewOperator, `"1"`), 201)
 	_, c = s.operatorRead(sf)
-	if name := c.Resolution["display_name"]; string(c.Attributes["display_name"]) != `"Ada Lovelace"` || !name.Conflict ||
-		candidates(name) != `console="Ada Lovelace"*,importer="Ada L."` {
+	if name := c.Resolution["display_name"]; string(c.Attributes["display_name"]) != `"Augusta Ada King"` || !name.Conflict ||
+		candidates(name) != `console="Augusta Ada King"*,importer="Ada L."` {
 		t.Fatalf("display_name after grant %s", candidates(name))
 	}
 
@@ -187,19 +205,44 @@ func TestCustomer360DisclosesOnlyPermittedValues(t *testing.T) {
 	}
 }
 
-// Every read sees one snapshot: while a policy flips, each response either discloses the attribute in
-// every field or in none.
+// Every read sees one snapshot. Each change commits a policy revision and a value together: importer
+// becomes visible exactly when its value is "platinum". A read that took the policy from one state and
+// the data from another would show importer's "silver" value.
 func TestCustomer360DisclosureIsSnapshotConsistent(t *testing.T) {
 	s := threeSources(t)
 	trustKey(t, s.h, viewOperator, "customer_number", "console", "importer")
 	sf := s.record(tokenA, `{"set":{"tier":"gold"},"identifiers":[{"namespace":"customer_number","value":"C-3002"}]}`)
-	s.record(tokenB, `{"set":{"tier":"silver"},"identifiers":[{"namespace":"customer_number","value":"C-3002"}]}`)
+	shop := s.record(tokenB, `{"set":{"tier":"silver"},"identifiers":[{"namespace":"customer_number","value":"C-3002"}]}`)
 	s.reconcile()
-	s.disclose("tier", "console", "importer")
+	s.disclose("tier", "console")
+
+	ctx := context.Background()
+	flip := func(revision int, visible bool) {
+		t.Helper()
+		sources, value := []string{"console"}, `"silver"`
+		if visible {
+			sources, value = []string{"console", "importer"}, `"platinum"`
+		}
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err = tx.Exec(ctx, `INSERT INTO attribute_access_policies(path, revision, readers, sources) VALUES ('tier', $1, '{operator}', $2)`, revision, sources); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec(ctx, `UPDATE profiles SET attributes = jsonb_set(attributes, '{tier}', $2::jsonb) WHERE id = $1`, shop, value); err != nil {
+			t.Fatal(err)
+		}
+		if err = tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	errs := make(chan string, 64)
+	seen := make(chan bool, 4096)
 	for range 4 {
 		wg.Add(1)
 		go func() {
@@ -216,39 +259,31 @@ func TestCustomer360DisclosureIsSnapshotConsistent(t *testing.T) {
 					errs <- w.Body.String()
 					return
 				}
-				_, resolved := c.Attributes["tier"]
-				explained := len(c.Resolution["tier"].Candidates)
-				values := 0
 				for _, r := range c.Records {
-					if _, ok := r.Attributes["tier"]; ok {
-						values++
+					if v, ok := r.Attributes["tier"]; ok && r.ID == shop {
+						if string(v) != `"platinum"` || candidates(c.Resolution["tier"]) != `console="gold"*,importer="platinum"` {
+							errs <- w.Body.String()
+							return
+						}
+						select {
+						case seen <- true:
+						default:
+						}
 					}
-				}
-				// Either both sources are visible, or only console is.
-				if !resolved || !((explained == 2 && values == 2) || (explained == 1 && values == 1)) {
-					errs <- w.Body.String()
-					return
 				}
 			}
 		}()
 	}
-	for revision := 1; revision <= 20; revision++ {
-		sources := `["console","importer"]`
-		if revision%2 == 1 {
-			sources = `["console"]`
-		}
-		w := s.request("POST", "/v1/operator/attributes/tier/access", `{"readers":["operator"],"sources":`+sources+`}`, "", viewOperator, `"`+itoa(revision)+`"`)
-		s.expect(w, 201)
+	for revision := 2; revision <= 41; revision++ {
+		flip(revision, revision%2 == 0)
 	}
 	close(stop)
 	wg.Wait()
 	close(errs)
 	for e := range errs {
-		t.Fatalf("a read mixed policy states: %s", e)
+		t.Fatalf("a read mixed policy and data states: %s", e)
 	}
-}
-
-func itoa(n int) string {
-	b, _ := json.Marshal(n)
-	return string(b)
+	if len(seen) == 0 {
+		t.Log("no read observed the visible state; the invariant was still checked on every read")
+	}
 }

@@ -1813,13 +1813,16 @@ paths:
             reads it. Its attributes are resolved per attribute under the resolution policies; every record's
             own values, identifiers and up to 100 recent attribute decisions per record are included, but only as
             far as the attribute access policies let the operator reader see them. The profile_reader role
-            permits the call, never the data. An attribute is disclosed only if it is defined and its current
-            access policy names the operator reader; within it, only contributions from sources the policy names
-            appear, in record values, explanations and provenance. If the canonical value comes from a source
-            the policy does not name, the whole attribute is withheld: no lower-ranked value stands in for it,
-            and nothing shows that it exists. Explanations compare and rank only visible contributions.
-            Definitions, policies and data are read in one snapshot. Customer, record and identifier metadata
-            are not attribute data and are not governed by access policies.
+            permits the call, never the data. A contribution is visible only if its attribute is defined and its
+            current access policy names both the operator reader and the record's source. The read is
+            reader-scoped (reader is operator): each attribute is resolved over the visible contributions in
+            the canonical ranking, so it may differ from the canonical value when that comes from a hidden
+            source, and nothing hidden affects any field. Explanations and provenance list visible
+            contributions only; provenance holds the 100 latest decisions on visible attributes. Record
+            updated_at is the latest visible change or the record's creation, record versions are omitted, and
+            the customer's updated_at follows its records. Definitions, policies and data are read in one
+            snapshot. Customer and record IDs, creation times and source identifiers are identity data, not
+            governed by attribute access policies.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/UnifiedCustomer'}
@@ -5201,6 +5204,12 @@ components:
       required: [id, aliases, attributes, resolved_from, records, identifiers, provenance, created_at, updated_at]
       properties:
         id: {$ref: '#/components/schemas/ID', description: Canonical ID, the oldest member's}
+        reader:
+          type: string
+          enum: [operator]
+          description: >-
+            Present on a governed read: attributes, explanations, record values and provenance are what this reader may see,
+            resolved over the visible contributions.
         aliases: {type: array, items: {$ref: '#/components/schemas/ID'}, description: The other member IDs; each reads this customer.}
         attributes: {$ref: '#/components/schemas/Attributes', description: Resolved attributes}
         resolved_from:
@@ -5210,9 +5219,9 @@ components:
         resolution:
           type: object
           description: >-
-            How each disclosed attribute was resolved, over the contributions the operator may see. The first candidate of an
-            attribute with a resolved value is that value; an attribute whose visible contributions are all withdrawn has no
-            selected candidate and no resolved value. conflict compares, and source_priority names, visible contributions and
+            How each visible attribute was resolved, over the contributions the operator may see, in the canonical ranking. The
+            first candidate of an attribute with a resolved value is that value; an attribute whose visible contributions are all
+            withdrawn has no selected candidate and no resolved value. conflict compares, and source_priority names, visible contributions and
             sources only. Operator reads only, and absent when nothing is disclosed; source credentials never receive it,
             because it names the resolution policies.
           additionalProperties: {$ref: '#/components/schemas/AttributeResolution'}
@@ -5220,11 +5229,11 @@ components:
           type: array
           items:
             type: object
-            required: [id, version, attributes, created_at, updated_at]
+            required: [id, attributes, created_at, updated_at]
             properties:
               id: {$ref: '#/components/schemas/ID'}
               source: {type: string, description: Absent for a customer's profile anchor}
-              version: {type: integer, minimum: 1}
+              version: {type: integer, minimum: 1, description: Absent on a governed read, where it would count writes the reader may not see.}
               attributes: {$ref: '#/components/schemas/Attributes'}
               created_at: {type: string, format: date-time}
               updated_at: {type: string, format: date-time}

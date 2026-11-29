@@ -53,8 +53,8 @@ func TestOperatorProfileReadsHaveSeparateCredentials(t *testing.T) {
 	w = s.request(http.MethodGet, operatorDetail, "", "", operatorToken, "")
 	s.expect(w, 200)
 	var detail profiles.Customer
-	if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil || detail.ID != profile.ID || detail.Records[0].Version != 1 {
-		t.Fatal("operator detail did not return the profile and its current version")
+	if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil || detail.ID != profile.ID || detail.Reader != profiles.ReaderOperator || detail.Records[0].Version != 0 {
+		t.Fatal("operator detail did not return the governed profile, without its write count")
 	}
 	if s.count("mutations") != 1 || s.count("outbox") != 1 {
 		t.Fatal("operator requests changed mutation state")

@@ -70,6 +70,32 @@ def request(base, method, path, status, payload=None, headers=None, read_json=Fa
             return json.load(response)
 
 
+def status_of(base, method, path, headers):
+    req = urllib.request.Request(base + path, headers={"Accept": "application/json", **headers}, method=method)
+    try:
+        with HTTP.open(req, timeout=10) as response:
+            return response.status
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        return exc.code
+
+
+def govern_for_operator(path, source, operator_auth):
+    """Lets operators read path from source (ADR 0018). The database is reused, so existing
+    definitions and policies are kept and only widened."""
+    attribute = "/v1/operator/attributes/" + path
+    if status_of(API, "GET", attribute, operator_auth) == 404:
+        request(API, "POST", attribute, 201, {"type": "string"}, operator_auth)
+    revisions = request(API, "GET", attribute + "/access", 200, headers=operator_auth, read_json=True)["items"]
+    latest = max(revisions, key=lambda r: r["revision"], default=None)
+    if latest is None:
+        request(API, "POST", attribute + "/access", 201, {"readers": ["operator"], "sources": [source]}, operator_auth)
+    elif "operator" not in latest["readers"] or source not in latest["sources"]:
+        request(API, "POST", attribute + "/access", 201,
+                {"readers": sorted(set(latest["readers"]) | {"operator"}), "sources": sorted(set(latest["sources"]) | {source})},
+                {**operator_auth, "If-Match": f'"{latest["revision"]}"'})
+
+
 def native_flow(kind):
     flow = request(KRATOS, "GET", f"/self-service/{kind}/api", 200, read_json=True)
     return submit_path(kind, flow["id"])
@@ -193,6 +219,7 @@ def main():
     request(API, "GET", OPERATOR, 200, headers=operator_auth)
     request(API, "GET", SOURCE, 403, headers=source_auth)
 
+    govern_for_operator("email", "importer", operator_auth)
     suffix = uuid.uuid4().hex
     email = f"m1-smoke-{suffix}@example.test"
     crm = request(API, "POST", SOURCE, 201, {
@@ -201,10 +228,11 @@ def main():
     }, {**source_auth, "Idempotency-Key": "m1-smoke-" + suffix}, read_json=True)
     crm_path = OPERATOR + "/" + str(uuid.UUID(crm["id"]))
     crm_before = request(API, "GET", crm_path, 200, headers=operator_auth, read_json=True)
-    # Operator reads disclose only governed attributes (ADR 0018), so the role alone shows the record but not
-    # its undefined email; its version still proves later steps leave it untouched.
-    require(crm_before["records"][0]["version"] == 1 and "email" not in crm_before["attributes"]
-            and crm_before["records"][0]["attributes"] == {}, "An ungoverned CRM attribute was disclosed to the operator")
+    # Operator reads disclose only governed attributes (ADR 0018): email is governed for operators, and no
+    # version counts writes the reader may not see.
+    require(crm_before["reader"] == "operator" and "version" not in crm_before["records"][0]
+            and crm_before["attributes"].get("email") == email,
+            "The operator read did not disclose the governed CRM email")
     request(API, "GET", SOURCE + "/" + crm["id"], 403, headers=source_auth)
 
     token = create_verified_session(email)

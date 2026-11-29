@@ -290,16 +290,13 @@ func (s Store) get(ctx context.Context, id string, reader *profiles.Reader) (pro
 		for _, i := range identifiers {
 			c.Identifiers = append(c.Identifiers, profiles.Identifier{ProfileID: m.ID, Source: i.Source, Namespace: i.Namespace, Value: i.Value})
 		}
-		decisions, err := q.ListProvenance(ctx, m.ID)
-		if err != nil {
-			return c, err
-		}
-		for _, d := range decisions {
-			decision := profiles.Decision{ProfileID: m.ID, Path: d.Path, Source: d.Source, MutationID: d.MutationID, At: d.At, Outcome: d.Outcome, Rule: d.Rule}
-			if d.AttributeRevision.Valid {
-				decision.AttributeRevision = &d.AttributeRevision.Int32
+		// A governed read loads provenance after the policies, for the visible attributes only.
+		if reader == nil {
+			decisions, err := q.ListProvenance(ctx, m.ID)
+			if err != nil {
+				return c, err
 			}
-			c.Provenance = append(c.Provenance, decision)
+			c.Provenance = appendDecisions(c.Provenance, m.ID, decisions)
 		}
 	}
 	policyRows, err := q.ListResolutionPolicies(ctx)
@@ -329,32 +326,46 @@ func (s Store) get(ctx context.Context, id string, reader *profiles.Reader) (pro
 		c.Resolution[path] = profiles.Explain(policies[path], candidates)
 	}
 	if reader != nil {
-		paths := []string{}
-		seen := map[string]bool{}
-		add := func(path string) {
-			if !seen[path] {
-				seen[path] = true
-				paths = append(paths, path)
-			}
+		// Every defined attribute's governance, from this snapshot: only defined attributes can be disclosed.
+		definitions, err := q.ListCurrentAttributeDefinitions(ctx)
+		if err != nil {
+			return c, err
 		}
-		for path := range byPath {
-			add(path)
-		}
-		for _, r := range c.Records {
-			for path := range r.Attributes {
-				add(path)
-			}
-		}
-		for _, d := range c.Provenance {
-			add(d.Path)
+		paths := make([]string, 0, len(definitions))
+		for _, d := range definitions {
+			paths = append(paths, d.Path)
 		}
 		governance, err := loadGovernance(ctx, q, paths)
 		if err != nil {
 			return c, err
 		}
+		for _, r := range c.Records {
+			visible := governance.VisiblePaths(*reader, r.Source)
+			if len(visible) == 0 {
+				continue
+			}
+			decisions, err := q.ListProvenanceForPaths(ctx, db.ListProvenanceForPathsParams{ProfileID: r.ID, Paths: visible})
+			if err != nil {
+				return c, err
+			}
+			c.Provenance = appendDecisions(c.Provenance, r.ID, decisions)
+		}
 		c = profiles.Disclose(c, *reader, governance)
 	}
 	return c, tx.Commit(ctx)
+}
+
+// appendDecisions adds a record's provenance rows as decisions.
+func appendDecisions[R db.ListProvenanceRow | db.ListProvenanceForPathsRow](out []profiles.Decision, id string, rows []R) []profiles.Decision {
+	for _, row := range rows {
+		d := db.ListProvenanceRow(row)
+		decision := profiles.Decision{ProfileID: id, Path: d.Path, Source: d.Source, MutationID: d.MutationID, At: d.At, Outcome: d.Outcome, Rule: d.Rule}
+		if d.AttributeRevision.Valid {
+			decision.AttributeRevision = &d.AttributeRevision.Int32
+		}
+		out = append(out, decision)
+	}
+	return out
 }
 
 // Summary is one unified customer in the list: its canonical ID and how many source records it unites.
