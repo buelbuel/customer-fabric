@@ -227,6 +227,10 @@ func (s Store) importChunk(ctx context.Context, source, id string, rows []pendin
 	}
 	defer tx.Rollback(ctx)
 	q := db.New(s.Pool).WithTx(tx)
+	// Outbox writes commit inside the commit fence, taken before any other lock (ADR 0016).
+	if err = s.enterFence(ctx, q); err != nil {
+		return false, err
+	}
 	imp, err := lockOpenImport(ctx, q, source, id)
 	if err != nil {
 		return false, err
@@ -303,13 +307,9 @@ func applyImportRow(ctx context.Context, tx pgx.Tx, source, id string, line int6
 		return "", false, err
 	}
 	create := profileID == ""
-	result, err := applyMutation(ctx, q, source, key, hex.EncodeToString(digest[:]), profileID, nil, row.Mutation(create))
+	_, err = applyMutation(ctx, q, source, key, hex.EncodeToString(digest[:]), profileID, nil, row.Mutation(create))
 	if err != nil {
 		return refusal(err)
-	}
-	if result.Rejected {
-		// Keep the rejected mutation and its provenance, as the direct write path does.
-		return "ownership_conflict", false, savepoint.Commit(ctx)
 	}
 	return "", create, savepoint.Commit(ctx)
 }

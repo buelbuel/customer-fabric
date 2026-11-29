@@ -19,6 +19,10 @@ import (
 const operatorProfilesPath = "/v1/operator/profiles"
 
 func (a *API) serveOperator(w http.ResponseWriter, r *http.Request) {
+	if id, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, operatorProfilesPath+"/"), "/identity"); ok && profiles.ID.MatchString(id) {
+		a.serveIdentityHistory(w, r, id)
+		return
+	}
 	subject, ok := a.authorizeOperatorRead(w, r)
 	if !ok {
 		return
@@ -98,15 +102,7 @@ func (a *API) authorizeRole(w http.ResponseWriter, r *http.Request, role string)
 		return operator, false
 	}
 	if err != nil {
-		switch {
-		case errors.Is(err, identity.ErrOperatorPermission):
-			writeProblem(w, problem(403, "Forbidden", "Operator MFA and an operator role are required."))
-		case errors.Is(err, identity.ErrUnavailable):
-			writeProblem(w, problem(503, "Identity service unavailable", "Operator authentication is temporarily unavailable."))
-		default:
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			writeProblem(w, problem(401, "Unauthorized", "A valid operator session is required."))
-		}
+		writeOperatorRefusal(w, err)
 		return operator, false
 	}
 	if audit, ok := r.Context().Value(auditKey{}).(*operatorAudit); ok {
@@ -116,6 +112,19 @@ func (a *API) authorizeRole(w http.ResponseWriter, r *http.Request, role string)
 		}
 	}
 	return operator, true
+}
+
+// writeOperatorRefusal answers a request whose operator session could not be authenticated.
+func writeOperatorRefusal(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, identity.ErrOperatorPermission):
+		writeProblem(w, problem(403, "Forbidden", "Operator MFA and an operator role are required."))
+	case errors.Is(err, identity.ErrUnavailable):
+		writeProblem(w, problem(503, "Identity service unavailable", "Operator authentication is temporarily unavailable."))
+	default:
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeProblem(w, problem(401, "Unauthorized", "A valid operator session is required."))
+	}
 }
 
 func (a *API) authorizeOperator(r *http.Request) (identity.Operator, error) {
@@ -146,13 +155,12 @@ func (a *API) authorizeOperator(r *http.Request) (identity.Operator, error) {
 func (a *API) serveProfileRead(w http.ResponseWriter, r *http.Request, id string, collection bool) {
 	ctx := r.Context()
 	if !collection {
-		p, err := a.Store.Get(ctx, id)
+		customer, err := a.Store.Get(ctx, id)
 		if err != nil {
 			fail(w, err)
 			return
 		}
-		w.Header().Set("ETag", fmt.Sprintf(`"%d"`, p.Version))
-		writeJSON(w, 200, p)
+		writeJSON(w, 200, customer)
 		return
 	}
 	q := r.URL.Query()
@@ -266,6 +274,47 @@ func (a *API) auditOperatorWrite(w http.ResponseWriter, r *http.Request, next fu
 }
 
 const operatorAuditPath = "/v1/operator/audit"
+
+const operatorRetentionPath = "/v1/operator/retention"
+const operatorCommitFencePath = "/v1/operator/commit-fence"
+
+// serveRetention reports the configured retention of eventing and notification data, the oldest row
+// each category holds and the recent purge receipts, for an audit_reader.
+func (a *API) serveRetention(w http.ResponseWriter, r *http.Request) {
+	if !allow(w, r, http.MethodGet) || !a.authorizeConsent(w, r, identity.RoleAuditReader) {
+		return
+	}
+	if r.URL.RawQuery != "" {
+		writeProblem(w, problem(400, "Invalid query", "This resource does not accept query parameters."))
+		return
+	}
+	report, err := a.Store.RetentionStatus(r.Context(), a.Config.Retention.WithDefaults())
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, report)
+}
+
+// serveCommitFence reports how long writes and subscription changes waited for the commit fence in this
+// process, how many writes it blocked, the suspensions still pending in the database, and the limits in force (ADR 0016).
+// It holds counts and durations only.
+func (a *API) serveCommitFence(w http.ResponseWriter, r *http.Request) {
+	if !allow(w, r, http.MethodGet) || !a.authorizeConsent(w, r, identity.RoleAuditReader) {
+		return
+	}
+	if r.URL.RawQuery != "" {
+		writeProblem(w, problem(400, "Invalid query", "This resource does not accept query parameters."))
+		return
+	}
+	report := a.Store.Monitor.Report(a.Store.fenceLimits())
+	var err error
+	if report.PendingSuspensions, err = a.Store.PendingSuspensions(r.Context()); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, 200, report)
+}
 
 // serveOperatorAudit lists the most recent administrative writes for an audit_reader.
 func (a *API) serveOperatorAudit(w http.ResponseWriter, r *http.Request) {

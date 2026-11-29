@@ -65,7 +65,8 @@ async function call(method: string, url: string, expected: number, options: Opti
   // The development API limits all requests to 600 a minute; this run makes more. An unexpected 429 waits
   // out the window it names and repeats the request, which the limiter refused before handling it.
   while (response.status === 429 && expected !== 429) {
-    await new Promise(resolve => setTimeout(resolve, Number(response.headers.get('retry-after') ?? '60') * 1000));
+    await response.arrayBuffer();
+    await new Promise(resolve => setTimeout(resolve, Math.max(1, Number(response.headers.get('retry-after') ?? '60')) * 1000));
     response = await fetch(api + url, {method, headers, body, redirect: 'error'});
   }
   assert.equal(response.status, expected, `${label}: got ${response.status}`);
@@ -94,7 +95,16 @@ async function call(method: string, url: string, expected: number, options: Opti
 async function plain(base: string, method: string, url: string, expected: number, options: Options = {}) {
   const headers: Headers = {Accept: 'application/json', ...options.headers};
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch(base + url, {method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body), redirect: 'manual'});
+  const send = () => fetch(base + url, {method, headers, body: options.body === undefined ? undefined : JSON.stringify(options.body), redirect: 'manual'});
+  let response = await send();
+  // The API's rate limit refuses a request before handling it, so waiting out the window and repeating it
+  // is safe, as in call().
+  while (base === api && response.status === 429 && expected !== 429) {
+    // The refused response is read first, so its connection is not reused half-read.
+    await response.arrayBuffer();
+    await new Promise(resolve => setTimeout(resolve, Math.max(1, Number(response.headers.get('retry-after') ?? '60')) * 1000));
+    response = await send();
+  }
   assert.equal(response.status, expected, `${method} ${url.split('?')[0]}: got ${response.status}`);
   return response;
 }
@@ -481,6 +491,20 @@ assert.match(registered.signing_secret, /^[0-9a-f]{64}$/);
 await call('POST', `${destinations}/${destinationName}`, 409, {headers: operator, body: {url: 'http://webhook-sink:8090/hook/contract'}});
 const listedDestinations = await call('GET', destinations, 200, {headers: operator});
 assert.ok(listedDestinations.items.every((item: any) => item.signing_secret === undefined));
+// Signing secrets are sealed at rest; the status reports which destinations can sign, never a secret.
+const secretStatus = await call('GET', '/v1/operator/destination-secrets', 200, {headers: operator});
+assert.equal(secretStatus.signing_available, true);
+assert.ok(!secretStatus.unavailable.includes(destinationName));
+assert.ok(!JSON.stringify(secretStatus).includes(registered.signing_secret));
+await call('GET', '/v1/operator/destination-secrets', 401, {headers: importer});
+const rotation = `${destinations}/${destinationName}/signing-secret`;
+await call('POST', rotation, 401, {headers: importer, body: {overlap_seconds: 60}});
+await call('POST', rotation, 422, {headers: operator, body: {overlap_seconds: 604801}});
+await call('POST', `${destinations}/missing_${hex().slice(0, 8)}/signing-secret`, 404, {headers: operator, body: {overlap_seconds: 60}});
+const rotated = await call('POST', rotation, 201, {headers: operator, body: {overlap_seconds: 3600}});
+assert.equal(rotated.version, 2);
+assert.notEqual(rotated.signing_secret, registered.signing_secret);
+assert.ok(rotated.previous_valid_until);
 const activations = `${segmentPath}/activations`;
 await call('POST', activations, 401, {headers: importer, body: {destination: destinationName}});
 await call('POST', `${segments}/contract_unknown_${hex().slice(0, 8)}/activations`, 404, {headers: operator, body: {destination: destinationName}});
@@ -531,10 +555,46 @@ assert.ok((await call('GET', subscriptions, 200, {headers: operator})).items.som
 await call('POST', `${subscriptions}/${subscriptionName}/state`, 401, {headers: importer, body: {state: 'suspended'}});
 await call('POST', `${subscriptions}/${subscriptionName}/state`, 422, {headers: operator, body: {state: 'paused'}});
 await call('POST', `${subscriptions}/contract_unknown_${hex().slice(0, 8)}/state`, 404, {headers: operator, body: {state: 'active'}});
+// A suspension that cannot complete behind a write in flight is accepted, not failed (ADR 0016): delivery has
+// stopped, the subscription is returned as it is, and repeating the request completes it. The write in flight is
+// a transaction that holds the commit fence, as an import chunk does; the API gives up waiting after its change wait.
+let finishWrite!: () => void;
+const writeFinished = new Promise<void>(resolve => { finishWrite = resolve; });
+let writeEntered!: () => void;
+const writeHoldsFence = new Promise<void>(resolve => { writeEntered = resolve; });
+const writeInFlight = database.begin(async tx => {
+  await tx`SELECT enter_commit_fence(60000, 60000)`;
+  writeEntered();
+  await writeFinished;
+});
+await writeHoldsFence;
+const pendingSuspension = await call('POST', `${subscriptions}/${subscriptionName}/state`, 202, {headers: operator, body: {state: 'suspended'}});
+assert.equal(pendingSuspension.state, 'active');
+assert.ok(pendingSuspension.delivery_halted_at, 'the pending suspension already blocks delivery');
+assert.equal((await call('GET', '/v1/operator/commit-fence', 200, {headers: operator})).pending_suspensions.count, 1);
+finishWrite();
+await writeInFlight;
 assert.equal((await call('POST', `${subscriptions}/${subscriptionName}/state`, 200, {headers: operator, body: {state: 'suspended'}})).state, 'suspended');
 await call('GET', `${subscriptions}/${subscriptionName}/deliveries`, 401, {headers: importer});
 await call('GET', `${subscriptions}/contract_unknown_${hex().slice(0, 8)}/deliveries`, 404, {headers: operator});
 assert.ok(Array.isArray((await call('GET', `${subscriptions}/${subscriptionName}/deliveries`, 200, {headers: operator})).items));
+// Retention (ADR 0014): configured ages, oldest rows and purge receipts, for an audit reader.
+await call('GET', '/v1/operator/retention', 401, {headers: importer});
+const retention = await call('GET', '/v1/operator/retention', 200, {headers: operator});
+assert.equal(retention.kafka_retention_days, 7);
+assert.deepEqual(retention.categories.map((c: any) => c.category).sort(), ['notification_outcomes', 'notification_recoveries', 'outbox', 'withdrawal_notices']);
+// Commit fence (ADR 0016): the waits writes and subscription changes had, and the limits in force.
+await call('GET', '/v1/operator/commit-fence', 401, {headers: importer});
+const fence = await call('GET', '/v1/operator/commit-fence', 200, {headers: operator});
+assert.ok(fence.limits.change_wait_ms > 0 && fence.limits.transaction_timeout_ms > 0);
+assert.equal(fence.pending_suspensions.count, 0);
+// Withdrawal notices (ADR 0014): listed per subscription, failed ones redriven by a privacy admin.
+await call('GET', `${subscriptions}/${subscriptionName}/withdrawals`, 401, {headers: importer});
+await call('GET', `${subscriptions}/contract_unknown_${hex().slice(0, 8)}/withdrawals`, 404, {headers: operator});
+assert.ok(Array.isArray((await call('GET', `${subscriptions}/${subscriptionName}/withdrawals`, 200, {headers: operator})).items));
+await call('POST', `${subscriptions}/${subscriptionName}/withdrawals/redrive`, 401, {headers: importer});
+await call('POST', `${subscriptions}/contract_unknown_${hex().slice(0, 8)}/withdrawals/redrive`, 404, {headers: operator});
+assert.equal((await call('POST', `${subscriptions}/${subscriptionName}/withdrawals/redrive`, 200, {headers: operator})).requeued, 0);
 
 // Source consent (ADR 0015, ADR 0017): a source grants only under a vetted authority, with proof and a
 // receipt signed by a registered key; it can always withdraw.
@@ -820,6 +880,62 @@ assert.equal(recorded.class, 'probable');
 await call('GET', `/v1/operator/profiles/${pair[1]}/match-reviews`, 401, {headers: importer});
 assert.equal((await call('GET', `/v1/operator/profiles/${pair[1]}/match-reviews`, 200, {headers: operator})).items[0].id, recorded.id);
 
+// Unified customers (ADR 0018): each source keeps its own record, and a trusted identity key unites them,
+// also when it is declared after the records arrive. Overlapping values are both kept and resolved per
+// attribute. A profile ID alone grants another source nothing.
+const consoleSource = bearer(sourceTokens.console);
+const keyPath = '/v1/operator/identity-resolution-keys';
+const keyValue = `C-${hex().slice(0, 12)}`;
+const unified = (await plainJSON(api, 'POST', '/v1/profiles', 201, {headers: {...consoleSource, 'Idempotency-Key': uuid()},
+  body: {set: {display_name: 'Synthetic unified'}, identifiers: [{namespace: 'crm', value: `u-${hex()}`}, {namespace: 'customer_number', value: keyValue}]}})).id as string;
+await plainJSON(api, 'PATCH', `/v1/profiles/${unified}`, 403, {headers: {...importer, 'Idempotency-Key': uuid(), 'If-Match': '"1"'}, body: {set: {loyalty_points: '1'}}});
+const shopRecord = (await plainJSON(api, 'POST', '/v1/profiles', 201, {headers: {...importer, 'Idempotency-Key': uuid()},
+  body: {set: {display_name: 'Synthetic overlap', loyalty_points: '10'}, identifiers: [{namespace: 'shop', value: `s-${hex()}`}, {namespace: 'customer_number', value: keyValue}]}})).id as string;
+assert.notEqual(shopRecord, unified);
+await call('GET', keyPath, 401, {headers: importer});
+await call('PUT', `${keyPath}/customer_number`, 401, {headers: importer, body: {sources: ['console', 'importer']}});
+await call('PUT', `${keyPath}/customer_number`, 422, {headers: operator, body: {sources: ['console']}});
+await call('PUT', `${keyPath}/customer_number`, 200, {headers: operator, body: {sources: ['console', 'importer']}});
+assert.ok((await call('GET', keyPath, 200, {headers: operator})).items.some((k: any) => k.namespace === 'customer_number'));
+// The reconciler in the API process unites the existing records shortly after.
+const customerOf = (id: string) => call('GET', `/v1/operator/profiles/${id}`, 200, {headers: operator});
+let unifiedCustomer = await customerOf(shopRecord);
+for (let attempt = 0; unifiedCustomer.id !== unified && attempt < 60; attempt++) {
+  await Bun.sleep(500);
+  unifiedCustomer = await customerOf(shopRecord);
+}
+assert.equal(unifiedCustomer.id, unified, 'the trusted key did not unite the records');
+assert.deepEqual(unifiedCustomer.aliases, [shopRecord]);
+assert.equal(unifiedCustomer.attributes.display_name, 'Synthetic unified');
+assert.equal(unifiedCustomer.attributes.loyalty_points, '10');
+assert.equal(unifiedCustomer.records.find((r: any) => r.id === shopRecord).attributes.display_name, 'Synthetic overlap');
+// A write to the unified ID reaches the source's own record.
+const routed = await plainJSON(api, 'PATCH', `/v1/profiles/${unified}`, 200, {headers: {...importer, 'Idempotency-Key': uuid(), 'If-Match': '"1"'}, body: {set: {loyalty_points: '11'}}});
+assert.equal(routed.id, shopRecord);
+const resolutionPolicies = '/v1/operator/attribute-resolution-policies';
+await call('GET', resolutionPolicies, 401, {headers: importer});
+await call('PUT', `${resolutionPolicies}/display_name`, 401, {headers: importer, body: {strategy: 'most_recent'}});
+await call('PUT', `${resolutionPolicies}/display_name`, 422, {headers: operator, body: {strategy: 'source_priority'}});
+await call('PUT', `${resolutionPolicies}/display_name`, 200, {headers: operator, body: {strategy: 'source_priority', source_priority: ['importer', 'console']}});
+assert.equal((await customerOf(unified)).attributes.display_name, 'Synthetic overlap');
+assert.ok((await call('GET', resolutionPolicies, 200, {headers: operator})).items.some((p: any) => p.path === 'display_name'));
+await call('DELETE', `${resolutionPolicies}/display_name`, 204, {headers: operator});
+await call('DELETE', `${resolutionPolicies}/display_name`, 404, {headers: operator});
+await call('GET', `/v1/operator/profiles/${unified}/identity`, 401, {headers: importer});
+const identityHistory = await call('GET', `/v1/operator/profiles/${shopRecord}/identity`, 200, {headers: operator});
+assert.equal(identityHistory.links.length, 1);
+assert.ok(identityHistory.decisions.some((d: any) => d.action === 'canonical_changed' && d.profile_id === shopRecord));
+// An identity reviewer's correction separates the records at once, for good.
+const removal = `/v1/operator/profile-links/${identityHistory.links[0].id}/remove`;
+await call('POST', removal, 401, {headers: importer, body: {reference: 'CONTRACT-1'}});
+await call('POST', removal, 422, {headers: operator, body: {reference: 'not a reference'}});
+assert.equal((await call('POST', removal, 200, {headers: operator, body: {reference: 'CONTRACT-1'}})).removal_reason, 'corrected');
+await call('POST', removal, 409, {headers: operator, body: {reference: 'CONTRACT-1'}});
+assert.equal((await customerOf(shopRecord)).id, shopRecord);
+await call('DELETE', `${keyPath}/customer_number`, 401, {headers: importer});
+await call('DELETE', `${keyPath}/customer_number`, 204, {headers: operator});
+await call('DELETE', `${keyPath}/customer_number`, 404, {headers: operator});
+
 // Processing restriction (GDPR Art. 18): reversible, audited, and enforced on source writes.
 const restricted = pair[1];
 const restriction = `/v1/operator/profiles/${restricted}/restriction`;
@@ -838,6 +954,34 @@ assert.equal(restrictedNow.restricted, true);
 await plainJSON(api, 'PATCH', `/v1/profiles/${restricted}`, 409, {headers: {...importer, 'Idempotency-Key': uuid(), 'If-Match': '"1"'}, body: {set: {family_name: 'Changed'}}});
 assert.equal((await call('POST', restriction, 200, {headers: operator, body: {action: 'lift', reason: 'claim_resolved'}})).decisions.length, 2);
 await call('GET', '/v1/operator/restrictions/due', 401, {headers: importer});
+// Legal holds (ADR 0003): read by privacy admins and audit readers, changed by privacy admins only.
+await call('GET', '/v1/operator/legal-holds', 401, {headers: importer});
+await call('POST', '/v1/operator/legal-holds', 401, {headers: importer, body: {scope: 'record'}});
+await call('GET', '/v1/operator/legal-holds?x=1', 400, {headers: operator});
+await call('GET', `/v1/operator/legal-holds/${uuid()}`, 404, {headers: operator});
+assert.ok(Array.isArray((await call('GET', '/v1/operator/legal-holds?due=true', 200, {headers: operator})).items));
+await call('POST', '/v1/operator/legal-holds', 422, {headers: operator, body: {scope: 'account', profile_id: uuid(), categories: ['eventing'],
+  reason: 'litigation', legal_reference: 'CASE-1', review_by: '2099-01-01'}});
+const heldRecord = await sourceRecord('crm');
+const holdReview = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
+const hold = await call('POST', '/v1/operator/legal-holds', 201, {headers: operator, body: {scope: 'record', profile_id: heldRecord.id,
+  categories: ['notifications', 'eventing'], reason: 'litigation', legal_reference: 'CASE-CONTRACT-1', review_by: holdReview}});
+assert.equal(hold.status, 'requested');
+// The development bearer is one actor, and a hold is approved by a different one: this run approves a
+// request seeded under another requester.
+await call('POST', `/v1/operator/legal-holds/${hold.id}/approve`, 403, {headers: operator});
+const seeded = uuid();
+await database`INSERT INTO legal_holds (id, scope, profile_id, categories, reason, legal_reference, review_by, requested_by)
+  VALUES (${seeded}, 'record', ${heldRecord.id}, '{eventing}', 'litigation', 'CASE-CONTRACT-2', ${holdReview}, 'contract-requester')`;
+assert.equal((await call('POST', `/v1/operator/legal-holds/${seeded}/approve`, 200, {headers: operator})).status, 'active');
+await call('POST', `/v1/operator/legal-holds/${seeded}/approve`, 409, {headers: operator});
+assert.equal((await call('GET', `/v1/operator/legal-holds/${hold.id}`, 200, {headers: operator})).legal_reference, 'CASE-CONTRACT-1');
+await call('GET', `/v1/operator/legal-holds/${hold.id}`, 401, {headers: importer});
+await call('POST', `/v1/operator/legal-holds/${hold.id}/release`, 422, {headers: operator, body: {reason: 'because'}});
+for (const id of [hold.id, seeded]) {
+  assert.equal((await call('POST', `/v1/operator/legal-holds/${id}/release`, 200, {headers: operator, body: {reason: 'request_withdrawn'}})).status, 'released');
+}
+await call('POST', `/v1/operator/legal-holds/${hold.id}/release`, 409, {headers: operator, body: {reason: 'request_withdrawn'}});
 await call('GET', '/v1/operator/restrictions/due?x=1', 400, {headers: operator});
 assert.ok(Array.isArray((await call('GET', '/v1/operator/restrictions/due', 200, {headers: operator})).items));
 

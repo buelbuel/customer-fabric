@@ -16,18 +16,18 @@ SELECT * FROM notification_subscriptions WHERE name = $1;
 SELECT * FROM notification_subscriptions ORDER BY name;
 
 -- name: ListSubscriptionsForEvent :many
--- The subscriptions that covered an event of this type from this source when it was committed, however
--- late it is processed: created by then, and active, interrupted, or superseded only after it (and not
--- suspended, that is abandoned, before it). A change
+-- The subscriptions that covered an outbox event when it was committed, however late it is processed:
+-- created by then, and active, interrupted, or superseded only after it (and not suspended, that is
+-- abandoned, before it). Commit order is the commit epoch (migration 033), never a clock. A change
 -- committed while a subscription was interrupted therefore goes to that subscription, is recorded as
--- suppressed and can be recovered; it never reaches the subscription that replaced it on its own. The
--- notifier decides again at every attempt; this only selects whom to try.
-SELECT s.id FROM notification_subscriptions s
-WHERE sqlc.arg(event_type)::text = ANY(s.event_types) AND sqlc.arg(source)::text = ANY(s.sources)
-  AND s.created_at <= sqlc.arg(occurred_at)::timestamptz
+-- suppressed and can be recovered; it never reaches the subscription that replaced it on its own. An
+-- event without its outbox row selects nothing. The notifier decides again at every attempt; this only
+-- selects whom to try.
+SELECT s.id FROM outbox o JOIN notification_subscriptions s ON o.type = ANY(s.event_types) AND o.source = ANY(s.sources)
+WHERE o.id = sqlc.arg(event_id)::uuid AND s.created_epoch <= o.commit_epoch
   AND (s.state IN ('active', 'needs_reapproval')
-    OR s.state = 'superseded' AND (s.suspended_at IS NULL OR s.suspended_at > sqlc.arg(occurred_at)::timestamptz) AND EXISTS (
-      SELECT 1 FROM notification_subscriptions n WHERE n.replaces = s.id AND n.created_at > sqlc.arg(occurred_at)::timestamptz))
+    OR s.state = 'superseded' AND (s.suspended_epoch IS NULL OR s.suspended_epoch > o.commit_epoch) AND EXISTS (
+      SELECT 1 FROM notification_subscriptions n WHERE n.replaces = s.id AND n.created_epoch > o.commit_epoch))
 ORDER BY s.id;
 
 -- name: NewerChangeDelivered :one
@@ -35,9 +35,27 @@ ORDER BY s.id;
 SELECT EXISTS (SELECT 1 FROM notification_deliveries WHERE subscription_id = $1 AND profile_id = $2 AND profile_version > $3
   AND outcome = 'delivered')::boolean AS newer;
 
+-- name: HaltSubscriptionDelivery :execrows
+-- Blocks delivery now, without the commit fence: the notifier sends nothing to a subscription with
+-- delivery_halted_at set. A suspension that waits for the fence has therefore already taken effect.
+UPDATE notification_subscriptions SET delivery_halted_at = now() WHERE name = $1 AND state = 'active' AND delivery_halted_at IS NULL;
+
+-- name: PendingSuspensionSummary :one
+-- Suspensions that stopped delivery and have not completed: how many, and since when the oldest (the epoch when there are none).
+SELECT count(*)::bigint AS pending, coalesce(min(delivery_halted_at), 'epoch'::timestamptz)::timestamptz AS oldest FROM notification_subscriptions
+WHERE state = 'active' AND delivery_halted_at IS NOT NULL;
+
+-- name: ListPendingSuspensions :many
+SELECT name FROM notification_subscriptions WHERE state = 'active' AND delivery_halted_at <= sqlc.arg(halted_before)::timestamptz
+ORDER BY delivery_halted_at LIMIT 100;
+
 -- name: SetNotificationSubscriptionState :one
-UPDATE notification_subscriptions SET state = $2, updated_at = now(),
-  suspended_at = CASE WHEN $2 = 'suspended' THEN now() END
+-- Suspending advances the commit epoch, so changes are ordered against it by commit. Suspending a
+-- suspended subscription keeps its suspension and takes no fence. Either way ends a halt: a suspended
+-- subscription delivers nothing by its state, and a resumed one is meant to deliver.
+UPDATE notification_subscriptions SET state = $2, updated_at = now(), delivery_halted_at = NULL,
+  suspended_at = CASE WHEN $2 <> 'suspended' THEN NULL WHEN state = 'suspended' THEN suspended_at ELSE now() END,
+  suspended_epoch = CASE WHEN $2 <> 'suspended' THEN NULL WHEN state = 'suspended' THEN suspended_epoch ELSE advance_commit_epoch() END
 WHERE name = $1 RETURNING *;
 
 -- name: GetNotificationDelivery :one

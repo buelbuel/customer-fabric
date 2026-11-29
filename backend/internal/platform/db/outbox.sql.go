@@ -10,6 +10,39 @@ import (
 	"time"
 )
 
+const boundTransaction = `-- name: BoundTransaction :exec
+SELECT bound_transaction($1::int, $2::int)
+`
+
+type BoundTransactionParams struct {
+	LockWaitMs    int32
+	TransactionMs int32
+}
+
+// The same bounds, for a transaction that does not hold the fence shared.
+func (q *Queries) BoundTransaction(ctx context.Context, arg BoundTransactionParams) error {
+	_, err := q.db.Exec(ctx, boundTransaction, arg.LockWaitMs, arg.TransactionMs)
+	return err
+}
+
+const enterCommitFence = `-- name: EnterCommitFence :exec
+SELECT enter_commit_fence($1::int, $2::int)
+`
+
+type EnterCommitFenceParams struct {
+	LockWaitMs    int32
+	TransactionMs int32
+}
+
+// Every transaction that writes the outbox takes this first, before any other lock, and holds it to its
+// commit; outbox rows cannot be written without it (migration 033). It also bounds the transaction: no lock
+// wait, this one included, lasts longer than lock_wait_ms, and the server ends the transaction after
+// transaction_ms (migration 037).
+func (q *Queries) EnterCommitFence(ctx context.Context, arg EnterCommitFenceParams) error {
+	_, err := q.db.Exec(ctx, enterCommitFence, arg.LockWaitMs, arg.TransactionMs)
+	return err
+}
+
 const markOutboxRelayed = `-- name: MarkOutboxRelayed :execrows
 UPDATE outbox SET relayed_at = now() WHERE id = ANY($1::uuid[]) AND relayed_at IS NULL
 `
@@ -27,9 +60,10 @@ WITH picked AS (
   SELECT c.profile_id, max(c.version) AS version FROM (
     SELECT profile_id, version FROM outbox WHERE relayed_at IS NULL ORDER BY occurred_at, id LIMIT $2::int) c
   GROUP BY c.profile_id)
-SELECT o.id, o.type, o.profile_id, o.version, o.source, o.occurred_at FROM outbox o
+SELECT o.id, o.type, o.profile_id, o.version, o.source, o.occurred_at, coalesce(o.payload->>'canonical_profile_id', '')::text AS canonical_profile_id
+FROM outbox o
 JOIN picked p ON p.profile_id = o.profile_id AND o.version <= p.version
-WHERE o.relayed_at IS NULL ORDER BY o.profile_id, o.version LIMIT $1::int
+WHERE o.relayed_at IS NULL ORDER BY o.profile_id, o.version, o.type = 'profile.unified.v1', o.occurred_at, o.id LIMIT $1::int
 `
 
 type PendingOutboxParams struct {
@@ -38,18 +72,20 @@ type PendingOutboxParams struct {
 }
 
 type PendingOutboxRow struct {
-	ID         string
-	Type       string
-	ProfileID  string
-	Version    int64
-	Source     string
-	OccurredAt time.Time
+	ID                 string
+	Type               string
+	ProfileID          string
+	Version            int64
+	Source             string
+	OccurredAt         time.Time
+	CanonicalProfileID string
 }
 
 // The oldest unrelayed rows, widened to every earlier unrelayed version of the same profiles: a later
 // version can commit with an earlier occurred_at (its transaction started first and waited on the
 // profile lock), and must never be published ahead of the version it followed. The result is capped in
-// profile and version order, so a cut only ever leaves a profile's later versions for the next batch.
+// profile and version order, so a cut only ever leaves a profile's later versions for the next batch. A
+// profile's unified events (ADR 0018) carry the version they followed and come after its change.
 func (q *Queries) PendingOutbox(ctx context.Context, arg PendingOutboxParams) ([]PendingOutboxRow, error) {
 	rows, err := q.db.Query(ctx, pendingOutbox, arg.MaxRows, arg.RowLimit)
 	if err != nil {
@@ -66,6 +102,7 @@ func (q *Queries) PendingOutbox(ctx context.Context, arg PendingOutboxParams) ([
 			&i.Version,
 			&i.Source,
 			&i.OccurredAt,
+			&i.CanonicalProfileID,
 		); err != nil {
 			return nil, err
 		}
@@ -75,6 +112,17 @@ func (q *Queries) PendingOutbox(ctx context.Context, arg PendingOutboxParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const takeCommitFenceExclusive = `-- name: TakeCommitFenceExclusive :exec
+SELECT pg_advisory_xact_lock(commit_fence_key())
+`
+
+// Waits for the writes in flight, within the transaction's lock wait. Advancing the epoch takes it too; this
+// takes it first, so the wait is measured and refused on its own.
+func (q *Queries) TakeCommitFenceExclusive(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, takeCommitFenceExclusive)
+	return err
 }
 
 const tryRelayLock = `-- name: TryRelayLock :one

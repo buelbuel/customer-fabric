@@ -4,7 +4,7 @@ Setup, daily commands, database changes, testing and pull request preparation. U
 
 The supported startup is `make up`. Install Compose separately when using Colima if `docker compose version` fails. Docker daemon access is required. All persistent project data stays in Docker named volumes; source and lockfiles stay in this checkout.
 
-`make init` generates `.env` with a password and two random source tokens (`console`, `importer`). It uses restrictive file permissions and never replaces existing credentials. Sources are registered by API startup. Use an importer's credential to test ownership conflicts; both credentials intentionally have full read access for local administration.
+`make init` generates `.env` with a password and two random source tokens (`console`, `importer`). It uses restrictive file permissions and never replaces existing credentials. Sources are registered by API startup. Use an importer's credential to test that a source writes only its own records; both credentials intentionally have full read access for local administration.
 
 ## Set up macOS
 
@@ -84,6 +84,7 @@ In `web/admin`, `bun run dev --host 127.0.0.1` starts the host frontend. Its sam
 - `CF_DEV_TOKENS`: JSON object from source name to distinct token, 32–256 characters each. Never put it in Vite's client environment.
 - `DATABASE_URL`: pgx PostgreSQL connection string. Local transport uses no TLS; secure deployments need TLS and a new production-auth design.
 - `CF_LISTEN`: API bind address.
+- `CF_FENCE_CHANGE_WAIT`, `CF_FENCE_WRITE_WAIT`, `CF_TRANSACTION_TIMEOUT`: Go durations (default `10s`, `15s`, `30s`; each 100 ms to 10 min) bounding the commit fence of [ADR 0016](../adr/0016-policy-change-notification-recovery.md): how long a subscription change and a write wait for locks before a retriable 503, and the deadline the database enforces on every write transaction. The write wait must be greater than the change wait so writes queued behind a timed-out change can proceed. Raise the deadline above your longest import chunk. PostgreSQL 17 or later is required. `GET /v1/operator/commit-fence` reports the waits.
 - `TEST_DATABASE_URL`: integration-test DB; tests create and remove only uniquely named test schemas.
 
 Database errors and tokens are not logged. Startup errors are intentionally generic to avoid printing connection strings. Check database health, migration completion, and config presence without printing secrets. `/healthz` is unauthenticated liveness only, not database readiness.
@@ -127,9 +128,9 @@ See [ADR 0002](../adr/0002-sql-first-persistence.md) for locking and runtime bou
 
 Integration tests create a random isolated PostgreSQL schema, apply migrations twice to check repeatability, and drop that schema during cleanup. They never truncate the application schema. The test role needs schema creation permission. Use a disposable development database, never production.
 
-Covered invariants: creation/retrieval/update, invalid payloads, unauthorized access, immutable source attribution, identifier uniqueness and source scoping, optimistic concurrency, sequential and concurrent idempotency, mutation key conflicts, ownership rejection and tombstones, provenance consistency, keyset pagination, and rollback when an injected outbox trigger fails. Accepted state and outbox must commit together. Rejected ownership attempts are audited once and do not emit outbox records.
+Covered invariants: creation/retrieval/update, invalid payloads, unauthorized access, immutable source attribution, identifier uniqueness and source scoping, optimistic concurrency, sequential and concurrent idempotency, mutation key conflicts, per-source records and tombstones, identity reconciliation and correction, provenance consistency, keyset pagination, and rollback when an injected outbox trigger fails. Accepted state and outbox must commit together. Rejected ownership attempts are audited once and do not emit outbox records.
 
-Unit tests exercise scalar validation, ownership removal checks, fail-closed configuration, duplicate JSON keys, and authorization before storage access. TypeScript checking and a production frontend build verify the console source; they do not replace browser testing.
+Unit tests exercise scalar validation, attribute resolution, fail-closed configuration, duplicate JSON keys, and authorization before storage access. TypeScript checking and a production frontend build verify the console source; they do not replace browser testing.
 
 Dependency review: `bun audit` for frontend packages and `govulncheck ./...` for Go when that tool is available. Container CVE review and production hardening are separate release gates. The CI workflow repeats core checks against PostgreSQL.
 
@@ -155,3 +156,5 @@ When ready to publish, push the named branch and open a draft against the agreed
 ## Webhook egress
 
 Every webhook (activation deliveries and change notifications) needs an `https` URL on a `CF_WEBHOOK_ALLOWED_HOSTS` host:port. Each connection's actual address must be public unicast, checked when the socket opens. The M1 stack's local sink is a container on a private network reached over http. Only that stack therefore sets `CF_WEBHOOK_ALLOW_PRIVATE_NETWORKS=true`, which adds loopback, private and shared address space but never link-local or metadata addresses, and `CF_WEBHOOK_ALLOW_PLAINTEXT=true`. Never set either outside local development.
+
+Signing secrets are sealed at rest under `CF_WEBHOOK_SECRET_KEYS`. `make m1-up` creates the ignored `.env.webhooks` once, with a development key, and never overwrites it. Keep it for as long as the stack's database: without it, the stack's sealed secrets cannot sign and sends wait. Production provisioning, rotation and recovery are in [webhook signing secrets and their keys](../security/webhook-secret-keys.md). Migration 031 does not migrate destinations registered before sealing: a local database that has any refuses the migration rather than drop them. Reset that stack, or remove its destinations, deliberately.

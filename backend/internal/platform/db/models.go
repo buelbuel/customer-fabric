@@ -40,6 +40,15 @@ type AttributeAccessPolicy struct {
 	CreatedAt time.Time
 }
 
+type AttributeContribution struct {
+	ProfileID     string
+	Path          string
+	Source        string
+	Tombstone     bool
+	ContributedAt time.Time
+	UpdatedAt     time.Time
+}
+
 type AttributeDefinition struct {
 	Path       string
 	Revision   int32
@@ -49,11 +58,12 @@ type AttributeDefinition struct {
 	CreatedAt  time.Time
 }
 
-type AttributeOwnership struct {
-	ProfileID string
-	Path      string
-	Source    string
-	Tombstone bool
+type AttributeResolutionPolicy struct {
+	Path           string
+	Strategy       string
+	SourcePriority []string
+	ChangedBy      string
+	ChangedAt      time.Time
 }
 
 type AudienceJob struct {
@@ -84,6 +94,11 @@ type AudienceJobProgress struct {
 	Attempt   int32
 	Evaluated int32
 	UpdatedAt time.Time
+}
+
+type CommitEpoch struct {
+	Singleton bool
+	Epoch     int64
 }
 
 type ConsentAuthority struct {
@@ -229,10 +244,20 @@ type DeliveryReceipt struct {
 }
 
 type Destination struct {
-	Name          string
-	Url           string
-	SigningSecret []byte
-	CreatedAt     time.Time
+	Name      string
+	Url       string
+	CreatedAt time.Time
+}
+
+type DestinationSecret struct {
+	Destination string
+	Version     int32
+	Algorithm   string
+	KeyID       pgtype.Text
+	Sealed      []byte
+	CreatedAt   time.Time
+	RetiresAt   pgtype.Timestamptz
+	ErasedAt    pgtype.Timestamptz
 }
 
 type ExternalIdentifier struct {
@@ -241,6 +266,57 @@ type ExternalIdentifier struct {
 	Value       string
 	ProfileID   string
 	RecordEpoch string
+}
+
+type IdentityDecision struct {
+	ID               string
+	ProfileID        string
+	Action           string
+	KeyNamespace     pgtype.Text
+	RelatedProfileID pgtype.UUID
+	LinkID           pgtype.UUID
+	Reason           pgtype.Text
+	Actor            string
+	DecidedAt        time.Time
+}
+
+type IdentityReconciliationQueue struct {
+	ProfileID  string
+	EnqueuedAt time.Time
+}
+
+type IdentityResolutionKey struct {
+	Namespace string
+	Sources   []string
+	ChangedBy string
+	ChangedAt time.Time
+}
+
+type LegalHold struct {
+	ID             string
+	Scope          string
+	ProfileID      string
+	Categories     []string
+	Reason         string
+	LegalReference string
+	ReviewBy       pgtype.Date
+	State          string
+	RequestedBy    string
+	RequestedAt    time.Time
+	ApprovedBy     pgtype.Text
+	ApprovedAt     pgtype.Timestamptz
+	ReleasedBy     pgtype.Text
+	ReleasedAt     pgtype.Timestamptz
+	ReleaseReason  pgtype.Text
+}
+
+type LegalHoldDecision struct {
+	ID        string
+	HoldID    string
+	Action    string
+	Reason    string
+	Actor     string
+	DecidedAt time.Time
 }
 
 type LinkingGrant struct {
@@ -312,24 +388,32 @@ type NotificationRecoveryItem struct {
 	StartedAt      pgtype.Timestamptz
 }
 
+type NotificationReviewQueue struct {
+	ProfileID  string
+	EnqueuedAt time.Time
+}
+
 type NotificationSubscription struct {
-	ID              string
-	Name            string
-	Destination     string
-	PurposeID       string
-	PolicyVersionID string
-	BasisAssessment pgtype.Text
-	RecipientRole   string
-	EventTypes      []string
-	DataCategories  []string
-	Sources         []string
-	State           string
-	CreatedBy       string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	InterruptedAt   pgtype.Timestamptz
-	SuspendedAt     pgtype.Timestamptz
-	Replaces        pgtype.UUID
+	ID               string
+	Name             string
+	Destination      string
+	PurposeID        string
+	PolicyVersionID  string
+	BasisAssessment  pgtype.Text
+	RecipientRole    string
+	EventTypes       []string
+	DataCategories   []string
+	Sources          []string
+	State            string
+	CreatedBy        string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	InterruptedAt    pgtype.Timestamptz
+	SuspendedAt      pgtype.Timestamptz
+	Replaces         pgtype.UUID
+	CreatedEpoch     int64
+	SuspendedEpoch   pgtype.Int8
+	DeliveryHaltedAt pgtype.Timestamptz
 }
 
 type NotificationSubscriptionAudit struct {
@@ -342,6 +426,30 @@ type NotificationSubscriptionAudit struct {
 	RecordedAt      time.Time
 }
 
+type NotificationWithdrawal struct {
+	ID             string
+	SubscriptionID string
+	ProfileID      string
+	HeldVersion    int64
+	Reason         string
+	State          string
+	Attempts       int32
+	AttemptBase    int32
+	NextAttemptAt  time.Time
+	LeaseUntil     pgtype.Timestamptz
+	CreatedAt      time.Time
+	SettledAt      pgtype.Timestamptz
+}
+
+type NotificationWithdrawalAttempt struct {
+	WithdrawalID string
+	Attempt      int32
+	Outcome      string
+	Reason       string
+	StatusCode   pgtype.Int4
+	RecordedAt   time.Time
+}
+
 type OperatorAudit struct {
 	ID       string
 	Actor    string
@@ -352,14 +460,15 @@ type OperatorAudit struct {
 }
 
 type Outbox struct {
-	ID         string
-	Type       string
-	ProfileID  string
-	Version    int64
-	Source     string
-	OccurredAt time.Time
-	Payload    []byte
-	RelayedAt  pgtype.Timestamptz
+	ID          string
+	Type        string
+	ProfileID   string
+	Version     int64
+	Source      string
+	OccurredAt  time.Time
+	Payload     []byte
+	RelayedAt   pgtype.Timestamptz
+	CommitEpoch int64
 }
 
 type ProcessingRestrictionDecision struct {
@@ -383,6 +492,24 @@ type Profile struct {
 	Restricted     bool
 }
 
+type ProfileAlias struct {
+	ProfileID   string
+	CanonicalID string
+	UpdatedAt   time.Time
+}
+
+type ProfileLink struct {
+	ID               string
+	ProfileA         string
+	ProfileB         string
+	KeyNamespace     string
+	CreatedAt        time.Time
+	RemovedAt        pgtype.Timestamptz
+	RemovedBy        pgtype.Text
+	RemovalReason    pgtype.Text
+	RemovalReference pgtype.Text
+}
+
 type Provenance struct {
 	Sequence          int64
 	ProfileID         string
@@ -393,6 +520,20 @@ type Provenance struct {
 	Outcome           string
 	Rule              string
 	AttributeRevision pgtype.Int4
+}
+
+type RetentionPurge struct {
+	ID       string
+	Category string
+	Horizon  time.Time
+	Purged   int64
+	RanAt    time.Time
+}
+
+type SealingKey struct {
+	ID         string
+	CheckValue []byte
+	CreatedAt  time.Time
 }
 
 type SegmentDefinition struct {
@@ -473,6 +614,11 @@ type SourceRecordWatermark struct {
 	SourceEpoch int64
 	Sequence    int64
 	UpdatedAt   time.Time
+}
+
+type SubscriptionBoundary struct {
+	T time.Time
+	N int64
 }
 
 type VerifiedAssociation struct {

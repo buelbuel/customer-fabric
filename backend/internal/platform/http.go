@@ -21,7 +21,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/customer-fabric/customer-fabric/backend/internal/identity"
-	"github.com/customer-fabric/customer-fabric/backend/internal/platform/db"
 	"github.com/customer-fabric/customer-fabric/backend/internal/profiles"
 )
 
@@ -45,6 +44,8 @@ type Config struct {
 	// WebhookAllowPrivate and WebhookAllowPlaintext relax the egress policy for local development: they
 	// permit private and loopback addresses, and http. Both are off unless configured.
 	WebhookAllowPrivate, WebhookAllowPlaintext bool
+	// Retention is the maximum age of eventing and notification data; unset values take the defaults.
+	Retention Retention
 }
 
 // Egress is the policy every webhook send follows.
@@ -55,6 +56,9 @@ func (c Config) Egress() Egress {
 var developmentBrowserOrigin = regexp.MustCompile(`^http://127\.0\.0\.1:[0-9]{1,5}$`)
 
 func (c Config) Validate() error {
+	if err := c.Retention.WithDefaults().Validate(); err != nil {
+		return err
+	}
 	if c.OperatorBrowserOrigin != "" && (c.OperatorKratosPublicURL == "" || c.OperatorBrowserOrigin == c.CustomerBrowserOrigin ||
 		!developmentBrowserOrigin.MatchString(c.OperatorBrowserOrigin)) {
 		return fmt.Errorf("invalid development operator browser origin")
@@ -163,16 +167,21 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 func writeProblem(w http.ResponseWriter, p *Problem) {
 	w.Header().Set("Content-Type", "application/problem+json")
+	if p.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(p.RetryAfter))
+	}
 	w.WriteHeader(p.Status)
 	_ = json.NewEncoder(w).Encode(p)
 }
 func fail(w http.ResponseWriter, err error) {
 	var p *Problem
-	if errors.As(err, &p) {
-		writeProblem(w, p)
-		return
+	if !errors.As(err, &p) {
+		p = busyProblem(err)
 	}
-	writeProblem(w, problem(500, "Internal server error", "The operation could not be completed."))
+	if p == nil {
+		p = problem(500, "Internal server error", "The operation could not be completed.")
+	}
+	writeProblem(w, p)
 }
 
 var tokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{32,256}$`)
@@ -255,6 +264,10 @@ func (a *API) route(w http.ResponseWriter, r *http.Request) {
 		a.serveAttributes(w, r)
 		return
 	}
+	if r.URL.Path == operatorSecretsPath {
+		a.serveSecretStatus(w, r)
+		return
+	}
 	if r.URL.Path == operatorDestinationsPath || strings.HasPrefix(r.URL.Path, operatorDestinationsPath+"/") {
 		a.serveDestinations(w, r)
 		return
@@ -271,6 +284,14 @@ func (a *API) route(w http.ResponseWriter, r *http.Request) {
 		a.serveOperatorAudit(w, r)
 		return
 	}
+	if r.URL.Path == operatorRetentionPath {
+		a.serveRetention(w, r)
+		return
+	}
+	if r.URL.Path == operatorCommitFencePath {
+		a.serveCommitFence(w, r)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, operatorEvidencePath) {
 		a.serveEvidenceVerifications(w, r)
 		return
@@ -281,6 +302,10 @@ func (a *API) route(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == operatorSubscriptionsPath || strings.HasPrefix(r.URL.Path, operatorSubscriptionsPath+"/") {
 		a.serveSubscriptions(w, r)
+		return
+	}
+	if r.URL.Path == legalHoldsPath || strings.HasPrefix(r.URL.Path, legalHoldsPath+"/") {
+		a.serveLegalHolds(w, r)
 		return
 	}
 	if r.URL.Path == operatorRestrictionsDuePath {
@@ -309,6 +334,18 @@ func (a *API) route(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(r.URL.Path, consentPrefix) {
 		a.serveConsent(w, r)
+		return
+	}
+	if r.URL.Path == resolutionKeysPath || strings.HasPrefix(r.URL.Path, resolutionKeysPath+"/") {
+		a.serveResolutionKeys(w, r)
+		return
+	}
+	if r.URL.Path == resolutionPoliciesPath || strings.HasPrefix(r.URL.Path, resolutionPoliciesPath+"/") {
+		a.serveResolutionPolicies(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, profileLinksPath) {
+		a.serveLinkRemoval(w, r)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, operatorSourcesPath) {
@@ -458,20 +495,6 @@ func (a *API) route(w http.ResponseWriter, r *http.Request) {
 	}
 	canonical, _ := json.Marshal(m)
 	digest := sha256.Sum256(append([]byte(r.Method+"\n"+r.URL.Path+"\n"+strconv.FormatInt(version, 10)+"\n"), canonical...))
-	if a.kratos != nil && !collection {
-		owned, err := db.New(a.Store.Pool).SourceOwnsProfile(ctx, db.SourceOwnsProfileParams{
-			ProfileID: id,
-			Source:    source,
-		})
-		if err != nil {
-			fail(w, err)
-			return
-		}
-		if !owned {
-			writeProblem(w, problem(403, "Forbidden", "This profile is outside the integration source's scope."))
-			return
-		}
-	}
 	status, body, err := a.Store.Mutate(ctx, source, key, hex.EncodeToString(digest[:]), id, version, m)
 	if err != nil {
 		fail(w, err)

@@ -1,16 +1,11 @@
 package platform
 
 import (
-	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/customer-fabric/customer-fabric/backend/internal/consent"
@@ -57,16 +52,17 @@ func NewNotifier(s Store, egress Egress) Notifier {
 	return Notifier{Store: s, Egress: egress, Client: egress.Client(10 * time.Second)}
 }
 
-// Subscriptions lists the subscriptions that covered an event when it was committed, by ID. Notify
-// decides again.
+// Subscriptions lists the subscriptions that covered an event when it was committed, by ID, ordered
+// against them by commit epoch. Notify decides again.
 func (n Notifier) Subscriptions(ctx context.Context, e events.Event) ([]string, error) {
-	return db.New(n.Store.Pool).ListSubscriptionsForEvent(ctx, db.ListSubscriptionsForEventParams{EventType: e.Type, Source: e.Source, OccurredAt: e.OccurredAt})
+	return db.New(n.Store.Pool).ListSubscriptionsForEvent(ctx, e.ID)
 }
 
 // Notify sends one event to one subscription's destination, or decides not to. An event already
 // recorded for the subscription is never sent again. Otherwise it is suppressed, with a reason code,
 // unless all of these hold now:
-//   - the subscription exists, is active (not suspended, interrupted by a policy change or superseded),
+//   - the subscription exists, is active (not suspended or being suspended, interrupted by a policy change
+//     or superseded),
 //     and covers the event's type and source;
 //   - it has not delivered a later version of the record;
 //   - the record exists, is active and is not restricted;
@@ -103,7 +99,8 @@ func (n Notifier) Notify(ctx context.Context, e events.Event, subscriptionID str
 		return suppressed("subscription_needs_reapproval")
 	case subscription.State == "superseded":
 		return suppressed("subscription_superseded")
-	case subscription.State != "active":
+	// A suspension that still waits for the commit fence (ADR 0016) already blocks delivery.
+	case subscription.State != "active" || subscription.DeliveryHaltedAt.Valid:
 		return suppressed("subscription_suspended")
 	case !slices.Contains(subscription.EventTypes, e.Type):
 		return suppressed("event_type_not_permitted")
@@ -146,10 +143,16 @@ func (n Notifier) Notify(ctx context.Context, e events.Event, subscriptionID str
 	if !n.Egress.Allows(destination.Url) {
 		return suppressed("destination_not_allowed")
 	}
+	// A secret the configured keys cannot open is our own failure, retried by the caller; it is never
+	// sent unsigned.
+	secrets, err := n.Store.signingSecrets(ctx, q, destination.Name)
+	if err != nil {
+		return NotificationResult{}, err
+	}
 	if err = tx.Rollback(ctx); err != nil {
 		return NotificationResult{}, err
 	}
-	return n.send(ctx, destination, e)
+	return n.send(ctx, destination, secrets, e)
 }
 
 // authorizePurpose decides whether a source record's subject permits a purpose now. It returns an empty
@@ -266,50 +269,40 @@ func uuidString(u pgtype.UUID) string {
 	return s
 }
 
-// send posts the event to the destination, signed with its secret and keyed by the event ID.
-func (n Notifier) send(ctx context.Context, destination db.Destination, e events.Event) (NotificationResult, error) {
+// send posts the event to the destination, signed with its live secrets and keyed by the event ID.
+func (n Notifier) send(ctx context.Context, destination db.Destination, secrets [][]byte, e events.Event) (NotificationResult, error) {
 	body, err := json.Marshal(e)
 	if err != nil {
 		return NotificationResult{}, err
 	}
-	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
-	mac := hmac.New(sha256.New, destination.SigningSecret)
-	mac.Write([]byte(timestamp + "."))
-	mac.Write(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, destination.Url, bytes.NewReader(body))
+	outcome, code, err := postWebhook(ctx, n.Client, destination.Url, e.ID, nil, secrets, body)
 	if err != nil {
 		return NotificationResult{}, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Idempotency-Key", e.ID)
-	req.Header.Set("CF-Signature", "t="+timestamp+",v1="+hex.EncodeToString(mac.Sum(nil)))
-	res, err := n.Client.Do(req)
-	if errors.Is(err, errEgressRefused) {
+	switch outcome {
+	case webhookRefused:
 		// The destination's name resolved to an address the egress policy refuses: nothing was sent.
 		return NotificationResult{Outcome: NotificationFailed, Reason: "destination_address_refused"}, nil
-	}
-	if err != nil {
-		// A send cut short by our own shutdown says nothing about the destination.
-		if ctx.Err() != nil {
-			return NotificationResult{}, ctx.Err()
-		}
-		return NotificationResult{}, ErrNotificationUnavailable
-	}
-	res.Body.Close()
-	code := int32(res.StatusCode)
-	switch {
-	case code >= 200 && code < 300:
+	case webhookAccepted:
 		return NotificationResult{Outcome: NotificationDelivered, Reason: "accepted", StatusCode: code}, nil
-	case code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500:
-		return NotificationResult{StatusCode: code}, ErrNotificationUnavailable
+	case webhookRejected:
+		return NotificationResult{StatusCode: code}, ErrNotificationRejected
 	}
-	return NotificationResult{StatusCode: code}, ErrNotificationRejected
+	return NotificationResult{StatusCode: code}, ErrNotificationUnavailable
 }
 
 // Record stores an event's outcome for a subscription once; recording the same pair again changes nothing.
+// A delivery queues the record for review in the same transaction: a withdrawal that committed while the
+// notification was in flight then still reaches the recipient as a withdrawal notice (ADR 0014).
 func (n Notifier) Record(ctx context.Context, e events.Event, subscriptionID string, r NotificationResult) error {
 	code := pgtype.Int4{Int32: r.StatusCode, Valid: r.StatusCode != 0}
-	_, err := db.New(n.Store.Pool).RecordNotificationDelivery(ctx, db.RecordNotificationDeliveryParams{EventID: e.ID, SubscriptionID: subscriptionID,
-		ProfileID: e.ProfileID, ProfileVersion: e.ProfileVersion, Outcome: r.Outcome, Reason: r.Reason, Attempts: r.Attempts, StatusCode: code})
-	return err
+	return pgx.BeginFunc(ctx, n.Store.Pool, func(tx pgx.Tx) error {
+		q := db.New(tx)
+		recorded, err := q.RecordNotificationDelivery(ctx, db.RecordNotificationDeliveryParams{EventID: e.ID, SubscriptionID: subscriptionID,
+			ProfileID: e.ProfileID, ProfileVersion: e.ProfileVersion, Outcome: r.Outcome, Reason: r.Reason, Attempts: r.Attempts, StatusCode: code})
+		if err != nil || recorded == 0 || r.Outcome != NotificationDelivered {
+			return err
+		}
+		return q.QueueReviewForProfile(ctx, e.ProfileID)
+	})
 }
